@@ -1,0 +1,558 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # 允许在 Actions 页面手动重跑（例如清债后复核门禁，或排查平台差异）
+  workflow_dispatch:
+
+# Superseded commits in one PR must not keep occupying hosted runners.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# 门禁拆成三个独立 job，而不是一个 job 里的三个 step。
+#
+# 原因：原先 lint 挂在第一步，typecheck 与 unit tests 就不会执行，一次运行
+# 只能看到第一处红点，修完还得再等一整轮才发现下一类问题。拆开后三个 job
+# 在同一 commit 上并行出结果，PR 页面直接列出全部红点；将来配 required
+# checks 时也可以逐项要求，而不是只能整体「verify 通过」。
+#
+# 三个 job 各自重复一份安装步骤（checkout → setup-node → verify-env → npm ci）
+# 是刻意保留的：不抽 composite action，是为了不改动 runner 默认 shell 的
+# 行为（原配置在 Windows 上用 pwsh 已验证可用），避免引入平台差异。
+#
+# 非活动源码变更豁免（工程修复，非 docs 流水）：
+# 一个前置 job `changes` 将 docs/** 与 governance/r7/candidates/** 历史候选归档
+# 识别为非活动源码；归档仍由归档自身的结构、校验和与来源追溯检查负责。
+# - 仅 docs/** 和/或候选归档改动 → code=false → lint/typecheck/test 矩阵 job 照常展开并成功结束，
+#   但每个 step 都由 `if: needs.changes.outputs.code == 'true'` 跳过。
+#   条件放在 step 级而非 job 级：job 级 if 会让矩阵在展开前被跳过，GitHub 报出字面名
+#   `Lint (${{ matrix.os }})`，required checks 的 `Lint (ubuntu-latest)` 等名字永远不出现。
+#   不用 paths-ignore，因为 workflow 不触发时 required check 永远 pending，PR 仍被 blocked。
+# - 任何其它文件（含 .github/workflows/*、package.json、根目录文件）或混入活动源码 → code=true → 全量跑。
+# - 非 pull_request 事件（push 到 main、workflow_dispatch）恒全量跑。
+# - `changes` 本身不带 if，必须恒跑，否则下游拿不到输出；矩阵 job 只保留 needs: changes。
+#
+# Windows 目前**不阻断合并**：README 的「平台矩阵」写明 Windows 尚未完成
+# 真机验证（路径分隔符、autocrlf 换行、符号链接需管理员权限、文件锁导致
+# 清理 EBUSY —— 多数属平台适配而非逻辑缺陷）。把它留在这里是为了持续
+# 观测、防止腐化，但不能让它挡住 macOS/Linux 的真实回归。
+# 收紧成阻断的前置条件：Windows 单独开卡修完后，删掉三个 job 里的
+# continue-on-error 行。
+
+jobs:
+  changes:
+    name: Detect code changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+      candidate_archive: ${{ steps.classify.outputs.candidate_archive }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: classify
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/classify-ci-changes.mjs
+
+  docs:
+    # 不挂 docs-only 豁免：纯文档 PR 正是最需要它的时候。
+    # 卡头会核对代码里的符号与测试用例，所以代码改动同样要跑。
+    name: Docs check
+    needs: [changes]
+    if: ${{ always() && needs.changes.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies (locked)
+        run: npm ci
+
+      - name: Check docs (links, status sync, task-card headers, scheme)
+        run: npm run check:docs
+
+  knowledge:
+    # ADR-0016 自举：本仓也要证明 docs/system 不是摆设。
+    name: Knowledge check
+    needs: [changes]
+    if: ${{ always() && needs.changes.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # KB-2 要从 candidate 提交里读 changelog；至少两个提交更接近本地
+          fetch-depth: 2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies (locked)
+        run: npm ci
+
+      - name: Check knowledge base (docs/system)
+        run: npm run check:knowledge
+
+  candidate-archive-integrity:
+    name: Candidate archive + Draft 2020-12 conformance
+    needs: [changes]
+    if: ${{ always() && needs.changes.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout PR #808 verifier code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: verifier
+          persist-credentials: false
+
+      - name: Checkout immutable PR #806 R2.2.5 parent source
+        uses: actions/checkout@v4
+        with:
+          repository: he18718143986-design/IDE
+          ref: 12f075be44200dba942164047848cbb2ecddda25
+          path: candidate-parent
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout immutable R2.2.6 candidate source
+        uses: actions/checkout@v4
+        with:
+          repository: he18718143986-design/IDE
+          ref: fa42515a798f4a6bf54b17364a293b09cc1e579f
+          path: candidate-revision
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout immutable published R2.2.6 archive and evidence
+        uses: actions/checkout@v4
+        with:
+          repository: he18718143986-design/IDE
+          ref: 89154c84e5c93578d24ac89adf65d6ff4167c27c
+          path: candidate-published
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify immutable parent and candidate source identities
+        shell: bash
+        run: |
+          parent_actual="$(git -C candidate-parent rev-parse HEAD)"
+          candidate_actual="$(git -C candidate-revision rev-parse HEAD)"
+          published_actual="$(git -C candidate-published rev-parse HEAD)"
+          test "$parent_actual" = "12f075be44200dba942164047848cbb2ecddda25"
+          test "$candidate_actual" = "fa42515a798f4a6bf54b17364a293b09cc1e579f"
+          test "$published_actual" = "89154c84e5c93578d24ac89adf65d6ff4167c27c"
+
+      - name: Materialize independent R2.2.6 archive from fixed parent and overlay
+        working-directory: verifier
+        env:
+          CANDIDATE_SOURCE_SHA: fa42515a798f4a6bf54b17364a293b09cc1e579f
+        run: |
+          python ../candidate-revision/governance/r7/candidate-tools/materialize_candidate_r2_2_6.py \
+            --parent-distribution ../candidate-parent/governance/r7/candidates/R2.2.5/distribution \
+            --candidate-source ../candidate-revision/governance/r7/candidates/R2.2.6 \
+            --output ../candidate-materialized/distribution \
+            --source-sha "$CANDIDATE_SOURCE_SHA"
+
+      - name: Compare deterministic rebuild with immutable published R2.2.6 distribution
+        working-directory: verifier
+        shell: bash
+        run: |
+          set -euo pipefail
+          diff -qr \
+            ../candidate-materialized/distribution \
+            ../candidate-published/governance/r7/candidates/R2.2.6/distribution
+          echo "Rebuilt R2.2.6 distribution is byte-identical to immutable published commit 89154c84e5c93578d24ac89adf65d6ff4167c27c"
+
+      - name: Install pinned JSON Schema validator
+        run: python -m pip install jsonschema==4.23.0 referencing==0.35.1
+
+      - name: Verify rebuilt Candidate R2.2.6 archive, multipart bytes, ZIP and internal checksums
+        id: archive-validation
+        working-directory: verifier
+        env:
+          CANDIDATE_ARCHIVE_ROOT: ../candidate-published/governance/r7/candidates/R2.2.6/distribution
+        run: node scripts/verify-candidate-archives.mjs
+
+      - name: Independently validate real R2.2.6 Schema-bound record instances
+        id: record-conformance
+        working-directory: verifier
+        run: |
+          mkdir -p audit
+          python ../candidate-materialized/extracted/Stagent_R7_Policy_v1.1.0_Candidate_R2.2.6/tools/validate_candidate_r2_2_6_record_instances.py | tee audit/record-instance-conformance.json
+
+      - name: Validate Draft 2020-12 schemas, local refs, mapped instances and five negative tests
+        id: schema-validation
+        working-directory: verifier
+        env:
+          CANDIDATE_ARCHIVE_ROOT: ../candidate-published/governance/r7/candidates/R2.2.6/distribution
+          CANDIDATE_ARCHIVE_COMMIT: 89154c84e5c93578d24ac89adf65d6ff4167c27c
+          CANDIDATE_AUDIT_PATH: audit/candidate-archive-audit.json
+        run: python scripts/verify-candidate-schema-and-negative-tests.py
+
+      - name: Ensure machine-readable audit exists on failure
+        if: always()
+        working-directory: verifier
+        shell: bash
+        run: |
+          mkdir -p audit
+          if [ ! -f audit/candidate-archive-audit.json ]; then
+            printf '%s\n' '{"audit_version":4,"candidate_revision":"R2.2.6","candidate_source":{"repository":"he18718143986-design/IDE","commit":"fa42515a798f4a6bf54b17364a293b09cc1e579f","ref_kind":"immutable_commit"},"result":"FAIL","error":"validation did not produce a completed audit"}' > audit/candidate-archive-audit.json
+          fi
+
+      - name: Upload complete R2.2.6 distribution and materialization evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-r226-materialization
+          path: |
+            candidate-published/governance/r7/candidates/R2.2.6/distribution/
+            verifier/audit/candidate-archive-audit.json
+            verifier/audit/record-instance-conformance.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload machine-readable R2.2.6 conformance audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-archive-audit
+          path: verifier/audit/candidate-archive-audit.json
+          if-no-files-found: error
+  perf-gate:
+    # 性能阈值挂卡门禁（TASK-CI.2 配套）：确定性、零模型、不看人。
+    # PR 触及 perf 测试里的阈值断言行（.toBeLessThan / OrEqual，含改数字）时，
+    # PR 描述或 docs 新增行须引用真实存在的任务卡号，否则本 job 失败。
+    # 非 pull_request 事件由脚本直接放行。需在 ruleset 中设为 required 才会挡合并。
+    name: Perf threshold gate
+    needs: [changes]
+    if: ${{ always() && needs.changes.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 脚本要对 base...head 做 diff，必须拿到完整历史
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies (locked)
+        run: npm ci
+
+      - name: Check perf threshold changes cite a task card
+        run: npx tsx scripts/perf-threshold-gate.ts
+
+  lint:
+    name: Lint (${{ matrix.os }})
+    needs: [changes]
+    # Always materialize the required check; classify failure must fail closed.
+    if: ${{ always() && needs.changes.result == 'success' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    steps:
+      - name: Fail closed if change classification did not succeed
+        if: ${{ needs.changes.result != 'success' || (needs.changes.outputs.code != 'true' && needs.changes.outputs.code != 'false') }}
+        run: node -e "console.error('Change classification failed; refusing to skip required CI.'); process.exit(1)"
+
+      - uses: actions/checkout@v4
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+
+      - uses: actions/setup-node@v4
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        with:
+          # 22 = 当前 LTS，同时与开发机一致；20 已在 runner 上标记弃用
+          node-version: 22
+          cache: npm
+
+      - name: Verify environment (Node >= 20, Git >= 2.30)
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        run: node scripts/verify-env.mjs --env-only
+
+      - name: Install dependencies (locked)
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        run: npm ci
+
+      - name: Lint
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        run: npm run lint
+
+      - name: Non-code-only — active-code checks intentionally not applicable
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'false' }}
+        run: node -e "console.log('No active source change; required code-check job completed without running code checks.')"
+
+  typecheck:
+    name: Typecheck (${{ matrix.os }})
+    needs: [changes]
+    # Always materialize the required check; classify failure must fail closed.
+    if: ${{ always() && needs.changes.result == 'success' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    steps:
+      - name: Fail closed if change classification did not succeed
+        if: ${{ needs.changes.result != 'success' || (needs.changes.outputs.code != 'true' && needs.changes.outputs.code != 'false') }}
+        run: node -e "console.error('Change classification failed; refusing to skip required CI.'); process.exit(1)"
+
+      - uses: actions/checkout@v4
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+
+      - uses: actions/setup-node@v4
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Verify environment (Node >= 20, Git >= 2.30)
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        run: node scripts/verify-env.mjs --env-only
+
+      - name: Install dependencies (locked)
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        run: npm ci
+
+      - name: Typecheck
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        run: npm run typecheck
+
+      - name: Non-code-only — active-code checks intentionally not applicable
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'false' }}
+        run: node -e "console.log('No active source change; required code-check job completed without running code checks.')"
+
+  test:
+    name: Unit tests (${{ matrix.os }})
+    needs: [changes]
+    # Always materialize the required check; classify failure must fail closed.
+    if: ${{ always() && needs.changes.result == 'success' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    steps:
+      - name: Fail closed if change classification did not succeed
+        if: ${{ needs.changes.result != 'success' || (needs.changes.outputs.code != 'true' && needs.changes.outputs.code != 'false') }}
+        run: node -e "console.error('Change classification failed; refusing to skip required CI.'); process.exit(1)"
+
+      - uses: actions/checkout@v4
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+
+      - uses: actions/setup-node@v4
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Verify environment (Node >= 20, Git >= 2.30)
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        run: node scripts/verify-env.mjs --env-only
+
+      - name: Install dependencies (locked)
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        run: npm ci
+
+      - name: Unit tests
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        run: npx vitest run --project node --project dom
+
+      - name: Non-code-only — active-code checks intentionally not applicable
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'false' }}
+        run: node -e "console.log('No active source change; required code-check job completed without running code checks.')"
+
+  test-slow:
+    name: Slow tests (${{ matrix.os }})
+    needs: [changes]
+    # Always materialize the required check; classify failure must fail closed.
+    if: ${{ always() && needs.changes.result == 'success' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    steps:
+      - name: Fail closed if change classification did not succeed
+        if: ${{ needs.changes.result != 'success' || (needs.changes.outputs.code != 'true' && needs.changes.outputs.code != 'false') }}
+        run: node -e "console.error('Change classification failed; refusing to skip required CI.'); process.exit(1)"
+
+      - uses: actions/checkout@v4
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+
+      - uses: actions/setup-node@v4
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Verify environment (Node >= 20, Git >= 2.30)
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        run: node scripts/verify-env.mjs --env-only
+
+      - name: Install dependencies (locked)
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        run: npm ci
+
+      - name: Slow tests
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        env:
+          CI: true
+          VITEST_SLOW: "1"
+        run: npx vitest run tests/unit/task-c15b-rework-live-path.slow.test.ts --project node --maxWorkers 1 --testTimeout 600000 --hookTimeout 600000
+
+      - name: Non-code-only — active-code checks intentionally not applicable
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'false' }}
+        run: node -e "console.log('No active source change; required code-check job completed without running code checks.')"
+
+
+  macos-validation:
+    name: macOS validation (macos-latest)
+    needs: changes
+    # Always materialize the consolidated required check; classification failures fail closed.
+    if: ${{ always() }}
+    runs-on: macos-latest
+    steps:
+      - name: Fail closed if change classification did not succeed
+        if: ${{ needs.changes.result != 'success' || (needs.changes.outputs.code != 'true' && needs.changes.outputs.code != 'false') }}
+        run: node -e "console.error('Change classification failed; refusing to skip required macOS CI.'); process.exit(1)"
+
+      - uses: actions/checkout@v4
+        id: checkout
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+
+      - uses: actions/setup-node@v4
+        id: setup-node
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Verify environment (Node >= 20, Git >= 2.30)
+        id: verify-env
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        run: node scripts/verify-env.mjs --env-only
+
+      - name: Install dependencies (locked)
+        id: install
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        run: npm ci
+
+      # Fail fast on the P1.66 child-process lifecycle before running the full macOS suite.
+      - name: P1.66 ModelGatewayChildHost lifecycle regression
+        id: p166-lifecycle
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' && steps.install.outcome == 'success' }}
+        run: npx vitest run tests/unit/p1-66-model-gateway-child-host.test.ts --project node
+
+      # Keep each validation separately visible. always() prevents one failed validation
+      # from skipping the remaining validations; the aggregate gate below remains fail-closed.
+      - name: Lint
+        id: macos-lint
+        if: ${{ always() && steps.install.outcome == 'success' && steps.p166-lifecycle.outcome == 'success' && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        continue-on-error: true
+        run: npm run lint
+
+      - name: Typecheck
+        id: macos-typecheck
+        if: ${{ always() && steps.install.outcome == 'success' && steps.p166-lifecycle.outcome == 'success' && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        continue-on-error: true
+        run: npm run typecheck
+
+      - name: Unit tests
+        id: macos-unit-tests
+        if: ${{ always() && steps.install.outcome == 'success' && steps.p166-lifecycle.outcome == 'success' && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        continue-on-error: true
+        run: npx vitest run --project node --project dom
+
+      - name: Slow tests
+        id: macos-slow-tests
+        if: ${{ always() && steps.install.outcome == 'success' && steps.p166-lifecycle.outcome == 'success' && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        continue-on-error: true
+        env:
+          CI: true
+          VITEST_SLOW: "1"
+        run: npx vitest run tests/unit/task-c15b-rework-live-path.slow.test.ts --project node --maxWorkers 1 --testTimeout 600000 --hookTimeout 600000
+
+      - name: Aggregate macOS validation results (fail closed)
+        id: macos-validation-gate
+        if: ${{ always() }}
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CODE_CHANGED: ${{ needs.changes.outputs.code }}
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          SETUP_NODE_OUTCOME: ${{ steps.setup-node.outcome }}
+          VERIFY_ENV_OUTCOME: ${{ steps.verify-env.outcome }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          P166_OUTCOME: ${{ steps.p166-lifecycle.outcome }}
+          LINT_OUTCOME: ${{ steps.macos-lint.outcome }}
+          TYPECHECK_OUTCOME: ${{ steps.macos-typecheck.outcome }}
+          UNIT_TESTS_OUTCOME: ${{ steps.macos-unit-tests.outcome }}
+          SLOW_TESTS_OUTCOME: ${{ steps.macos-slow-tests.outcome }}
+        shell: bash
+        run: |
+          set -u
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::Change classification did not succeed."
+            exit 1
+          fi
+          if [ "$CODE_CHANGED" = "false" ]; then
+            echo "Docs-only change; macOS code validations are not applicable."
+            exit 0
+          fi
+          if [ "$CODE_CHANGED" != "true" ]; then
+            echo "::error::Unknown change classification; refusing to pass."
+            exit 1
+          fi
+          failed=0
+          results=(
+            "$CHECKOUT_OUTCOME"
+            "$SETUP_NODE_OUTCOME"
+            "$VERIFY_ENV_OUTCOME"
+            "$INSTALL_OUTCOME"
+            "$P166_OUTCOME"
+            "$LINT_OUTCOME"
+            "$TYPECHECK_OUTCOME"
+            "$UNIT_TESTS_OUTCOME"
+            "$SLOW_TESTS_OUTCOME"
+          )
+          for result in "${results[@]}"; do
+            if [ "$result" != "success" ]; then
+              echo "::error::A required macOS setup or validation step did not succeed (outcome: $result)."
+              failed=1
+            fi
+          done
+          exit "$failed"

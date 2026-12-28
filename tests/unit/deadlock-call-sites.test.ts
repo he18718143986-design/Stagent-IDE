@@ -1,0 +1,519 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  contractLockPath,
+  isContractLockResource,
+  resetContractLocks,
+  sanitizeBranchForLock,
+  setContractLockLeaseObserver,
+  targetBranchLockPath,
+  withContractLock,
+  withTargetBranchLock,
+} from "../../daemon/core/contract-mutex";
+import {
+  ScopedWorktreeGateway,
+  resolveCommandTimeoutSeconds,
+  resolveCommandTimeoutTier,
+  type CommandTimeoutTracker,
+} from "../../daemon/mcp/gateway";
+import {
+  createContractDraft,
+  softwareContractSchema,
+  type SoftwareContract,
+} from "../../src/lib/contract.schema";
+import { initRepo } from "../helpers/e2e-repo";
+import { diskDeleteBlocked, safeRmSync } from "../helpers/tmp";
+import { createMockCommandExecutor } from "../helpers/a2-mock-execution";
+
+/**
+ * TASK-D.3：D-2 / D-5 的**生产调用点**验收。
+ *
+ * 引擎本身的行为已由 deadlock-resilience.test.ts 覆盖；这里只回答一个问题：
+ * 真实的互斥锁与 Gateway 是否真的把事件交给了看门狗（而不是只写了个钩子没人调用）。
+ */
+
+const tmpDirs: string[] = [];
+
+/**
+ * 受限环境探测：沙箱的 safe-delete 垫片在同一轮内累计 50 次删除后，会以
+ * `SAFE_DELETE_BULK_CONFIRM_REQUIRED` 拒绝后续删除调用。
+ *
+ * 后果：`withContractLock` 释放锁时的 `unlinkSync` 被环境拒绝（代码里的
+ * try/catch 会吞掉），于是「锁文件已消失」在**全量运行**里不可观测——
+ * 那不是锁没释放，而是环境拒绝执行删除。此时只断言租约事件
+ * （D-2 真正的契约），盘上断言退化为跳过，并在用例名/注释里写明原因。
+ * 探测逻辑已抽到 `tests/helpers/tmp.ts`，与各文件的临时目录清理共用同一判据。
+ */
+
+function newRepo(): string {
+  const base = path.join(process.cwd(), ".tmp", "unit-d3-sites");
+  fs.mkdirSync(base, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(base, "case-"));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+/**
+ * AUD-P0-02：租约 owner 格式为 `pid:<pid>:<token>`，
+ * 以结构化方式解析 PID 与非空随机令牌，避免硬编码裸 `pid:<pid>`。
+ */
+function parseLeaseOwner(owner: string | undefined): {
+  pid: number;
+  token: string;
+} {
+  expect(typeof owner).toBe("string");
+  const match = /^pid:(\d+):([^:\s]+)$/.exec(owner ?? "");
+  expect(match).not.toBeNull();
+  const pid = Number(match?.[1]);
+  const token = match?.[2] ?? "";
+  expect(Number.isInteger(pid) && pid > 0).toBe(true);
+  expect(token.length).toBeGreaterThan(0);
+  return { pid, token };
+}
+
+afterEach(() => {
+  setContractLockLeaseObserver(null);
+  for (const dir of tmpDirs.splice(0)) {
+    try {
+      resetContractLocks(dir);
+      safeRmSync(dir);
+    } catch {
+      /* 受限环境可能拦截删除 */
+    }
+  }
+});
+
+describe("D-2：withContractLock 真实产生租约事件", () => {
+  // 盘上断言在全量运行里可能被沙箱配额挡住，见 diskDeleteBlocked() 的说明；
+  // 租约事件（acquire / renew / release）的断言在任何环境下都是严格的。
+  it("持锁期间续租，结束后释放（同一 lockKey）", async () => {
+    const repo = newRepo();
+    const lockKey = contractLockPath(repo, "contract_1");
+
+    const acquired: Array<[string, string]> = [];
+    const renewedOwners: Array<[string, string]> = [];
+    const released: Array<[string, string | undefined]> = [];
+    let renewed = 0;
+
+    setContractLockLeaseObserver({
+      acquireLease(resource, owner) {
+        acquired.push([resource, owner]);
+      },
+      renewLease(resource, owner) {
+        renewed += 1;
+        renewedOwners.push([resource, owner]);
+        return true;
+      },
+      releaseLease(resource, owner) {
+        released.push([resource, owner]);
+        return true;
+      },
+    });
+
+    const value = await withContractLock(
+      lockKey,
+      async () => {
+        // 续租由真实计时器驱动：CI runner 一卡，固定 sleep 70ms 可能只跑到 1 次
+        // （macOS runner 上稳定只跑到 1 次）。这里等到「真的续上两次」再放行，
+        // 断言仍然是「持锁期间定时续租在跑」，但不再拿墙钟赌调度。
+        const deadline = Date.now() + 2_000;
+        while (renewed < 2 && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        return 42;
+      },
+      { heartbeatMs: 15 },
+    );
+
+    expect(value).toBe(42);
+    expect(acquired).toHaveLength(1);
+    expect(acquired[0]?.[0]).toBe(lockKey);
+    const acquiredOwner = acquired[0]?.[1];
+    const parsedOwner = parseLeaseOwner(acquiredOwner);
+    expect(parsedOwner.pid).toBe(process.pid);
+    expect(parsedOwner.token.length).toBeGreaterThan(0);
+    // 70ms / 15ms ≈ 4 次，至少证明定时续租真的在跑，且每次续租 owner 一致
+    expect(renewed).toBeGreaterThanOrEqual(2);
+    expect(renewedOwners.length).toBe(renewed);
+    for (const [resource, owner] of renewedOwners) {
+      expect(resource).toBe(lockKey);
+      expect(owner).toBe(acquiredOwner);
+    }
+    expect(released).toEqual([[lockKey, acquiredOwner]]);
+    if (!diskDeleteBlocked()) expect(fs.existsSync(lockKey)).toBe(false);
+  });
+
+  it("同 PID 不同获取轮次的 owner token 互不相同（同 PID 不等于同一锁所有权）", async () => {
+    const repo = newRepo();
+    const lockKey = contractLockPath(repo, "contract_same_pid");
+    const acquiredOwners: string[] = [];
+    const releasedOwners: Array<string | undefined> = [];
+
+    setContractLockLeaseObserver({
+      acquireLease(_resource, owner) {
+        acquiredOwners.push(owner);
+      },
+      renewLease() {
+        return true;
+      },
+      releaseLease(_resource, owner) {
+        releasedOwners.push(owner);
+        return true;
+      },
+    });
+
+    await withContractLock(lockKey, async () => "first");
+    await withContractLock(lockKey, async () => "second");
+
+    expect(acquiredOwners).toHaveLength(2);
+    const first = parseLeaseOwner(acquiredOwners[0]);
+    const second = parseLeaseOwner(acquiredOwners[1]);
+    expect(first.pid).toBe(process.pid);
+    expect(second.pid).toBe(process.pid);
+    expect(first.token).not.toBe(second.token);
+    expect(acquiredOwners[0]).not.toBe(acquiredOwners[1]);
+    expect(releasedOwners).toEqual(acquiredOwners);
+    if (!diskDeleteBlocked()) expect(fs.existsSync(lockKey)).toBe(false);
+  });
+
+  it("失权旧持有者（同 PID、不同 ownerId）停止续租且不能释放新持有者的锁", async () => {
+    const repo = newRepo();
+    const lockKey = contractLockPath(repo, "contract_stale_owner");
+    const acquiredOwners: string[] = [];
+    let renewedCount = 0;
+    const replacementOwnerId = "f".repeat(32);
+
+    setContractLockLeaseObserver({
+      acquireLease(_resource, owner) {
+        acquiredOwners.push(owner);
+      },
+      renewLease() {
+        renewedCount += 1;
+        return true;
+      },
+      releaseLease() {
+        return true;
+      },
+    });
+
+    await withContractLock(
+      lockKey,
+      async () => {
+        const originalPayload = JSON.parse(
+          fs.readFileSync(lockKey, "utf-8"),
+        ) as { pid: number; acquiredAt: number; ownerId?: string };
+        expect(originalPayload.pid).toBe(process.pid);
+        expect(typeof originalPayload.ownerId).toBe("string");
+        expect(originalPayload.ownerId).not.toBe(replacementOwnerId);
+
+        // 用原子 rename 模拟新持有者（同 PID、新 inode、新 ownerId）接管锁文件
+        const tempLockPath = `${lockKey}.replacement`;
+        const replacementPayload = {
+          pid: process.pid,
+          acquiredAt: Date.now(),
+          ownerId: replacementOwnerId,
+        };
+        fs.writeFileSync(
+          tempLockPath,
+          JSON.stringify(replacementPayload),
+          "utf-8",
+        );
+        fs.renameSync(tempLockPath, lockKey);
+
+        // 等待至少两轮心跳，确认失权后不会继续续租或覆盖新锁
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const countAfterTakeover = renewedCount;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(renewedCount).toBe(countAfterTakeover);
+      },
+      { heartbeatMs: 15 },
+    );
+
+    const parsed = parseLeaseOwner(acquiredOwners[0]);
+    expect(parsed.pid).toBe(process.pid);
+    expect(fs.existsSync(lockKey)).toBe(true);
+    const remainingPayload = JSON.parse(fs.readFileSync(lockKey, "utf-8")) as {
+      pid: number;
+      ownerId?: string;
+    };
+    expect(remainingPayload.pid).toBe(process.pid);
+    expect(remainingPayload.ownerId).toBe(replacementOwnerId);
+  });
+
+  it("fn 抛错时同样释放租约与盘锁（不留幽灵占用）", async () => {
+    const repo = newRepo();
+    const lockKey = contractLockPath(repo, "contract_2");
+
+    let released = 0;
+    setContractLockLeaseObserver({
+      acquireLease() {
+        return undefined;
+      },
+      renewLease() {
+        return true;
+      },
+      releaseLease() {
+        released += 1;
+        return true;
+      },
+    });
+
+    await expect(
+      withContractLock(lockKey, async () => {
+        throw new Error("boom");
+      }),
+    ).rejects.toThrow("boom");
+
+    expect(released).toBe(1);
+    if (!diskDeleteBlocked()) expect(fs.existsSync(lockKey)).toBe(false);
+  });
+
+  it("观察者为空时退化为原有行为（不抛错、锁照常释放）", async () => {
+    const repo = newRepo();
+    setContractLockLeaseObserver(null);
+    const lockKey = contractLockPath(repo, "contract_3");
+    await expect(withContractLock(lockKey, async () => "ok")).resolves.toBe(
+      "ok",
+    );
+    if (!diskDeleteBlocked()) expect(fs.existsSync(lockKey)).toBe(false);
+  });
+
+  /**
+   * D-2 的处置是五类看门狗里唯一带破坏性的动作（删文件）。
+   * 白名单必须与锁路径同源：合同、证据、Worktree 一个都不许被当成「陈旧资源」。
+   */
+  it("回收白名单只放行 .stagent/locks/*.lock", () => {
+    const repo = newRepo();
+    expect(isContractLockResource(repo, contractLockPath(repo, "c1"))).toBe(
+      true,
+    );
+
+    const evidence = path.join(repo, ".stagent", "evidence", "c1-evi_1.json");
+    const worktree = path.join(repo, ".stagent", "worktrees", "task-c1");
+    const contractFile = path.join(repo, ".stagent", "contracts", "c1.json");
+    const sourceFile = path.join(repo, "src", "a.ts");
+    // 越界尝试：锁目录之外、以及锁目录内但后缀不对
+    const traversal = path.join(
+      repo,
+      ".stagent",
+      "locks",
+      "..",
+      "contracts",
+      "c1.json",
+    );
+    const wrongSuffix = path.join(repo, ".stagent", "locks", "notes.txt");
+
+    expect(isContractLockResource(repo, evidence)).toBe(false);
+    expect(isContractLockResource(repo, worktree)).toBe(false);
+    expect(isContractLockResource(repo, contractFile)).toBe(false);
+    expect(isContractLockResource(repo, sourceFile)).toBe(false);
+    expect(isContractLockResource(repo, traversal)).toBe(false);
+    expect(isContractLockResource(repo, wrongSuffix)).toBe(false);
+    // 另一个仓库的锁也不在本仓白名单内（多仓并存时互不越界）
+    expect(
+      isContractLockResource(newRepo(), contractLockPath(repo, "c1")),
+    ).toBe(false);
+  });
+});
+
+describe("D-5：Gateway 真实登记 / 撤销命令超时", () => {
+  function contractWithCommands(): SoftwareContract {
+    const draft = createContractDraft({
+      title: "D-5 接线",
+      description: "命令超时登记",
+      acceptanceCriteria: ["ok"],
+      writablePaths: ["src/**"],
+      workerSpec: { control_mode: "SANDBOX_ENFORCED" },
+      commands: [
+        {
+          alias: "verify",
+          executable: "node",
+          args: ["-e", "process.exit(0)"],
+          expected_exit_code: 0,
+          timeout_seconds: 60,
+        },
+      ],
+    });
+    return softwareContractSchema.parse({
+      ...draft,
+      lifecycle_state: "EXECUTING",
+      approval: {
+        status: "APPROVED",
+        approved_by: "tina",
+        approved_at: "2026-10-23T09:00:00.000Z",
+        approved_revision: 1,
+      },
+    });
+  }
+
+  function recordingTracker(): CommandTimeoutTracker & {
+    tracked: Array<Record<string, unknown>>;
+    settled: string[];
+    pids: Array<[string, number]>;
+  } {
+    const tracked: Array<Record<string, unknown>> = [];
+    const settled: string[] = [];
+    const pids: Array<[string, number]> = [];
+    let seq = 0;
+    return {
+      tracked,
+      settled,
+      pids,
+      trackCommand(input) {
+        tracked.push(input as unknown as Record<string, unknown>);
+        seq += 1;
+        return { id: `cmd_${seq}` };
+      },
+      updateCommandPid(id, pid) {
+        pids.push([id, pid]);
+      },
+      settleCommand(id) {
+        settled.push(id);
+      },
+    };
+  }
+
+  it("执行命令时登记 tier/timeout，并在结束后撤销", async () => {
+    const repo = initRepo("stagent-d5-");
+    tmpDirs.push(repo);
+    const tracker = recordingTracker();
+    const contract = contractWithCommands();
+    const gateway = new ScopedWorktreeGateway(repo, contract, {
+      deadlock: tracker,
+    });
+
+    const result = await gateway.withCommandExecutor(
+      createMockCommandExecutor(),
+      () =>
+        gateway.callTool("stagent_exec_command", {
+          command_alias: "verify",
+        }),
+      { containerExecution: true },
+    );
+
+    expect(result.isError).toBeFalsy();
+    expect(tracker.tracked).toHaveLength(1);
+    expect(tracker.tracked[0]).toMatchObject({
+      contractId: contract.contract_id,
+      command: "node -e process.exit(0)",
+      tier: "SHORT",
+      timeoutMs: 60_000,
+    });
+    // spawn 后回填过 pid，证明超时兜底能精确回收这棵树
+    expect(tracker.pids.length).toBeGreaterThanOrEqual(1);
+    expect(tracker.settled).toHaveLength(1);
+  });
+
+  it("分层换算：≤60 SHORT / ≤300 MEDIUM / >300 LONG", () => {
+    expect(resolveCommandTimeoutTier(30)).toBe("SHORT");
+    expect(resolveCommandTimeoutTier(60)).toBe("SHORT");
+    expect(resolveCommandTimeoutTier(61)).toBe("MEDIUM");
+    expect(resolveCommandTimeoutTier(300)).toBe("MEDIUM");
+    expect(resolveCommandTimeoutTier(301)).toBe("LONG");
+    expect(resolveCommandTimeoutTier(600)).toBe("LONG");
+  });
+
+  it("按合同声明的 timeout_seconds 取值，未声明时回退 60s", () => {
+    const commands = [
+      { executable: "node", args: ["-e", "x"], timeout_seconds: 120 },
+      { executable: "npm", args: ["test"], timeout_seconds: 600 },
+    ];
+    expect(resolveCommandTimeoutSeconds("node -e x", commands)).toBe(120);
+    expect(resolveCommandTimeoutSeconds("npm test", commands)).toBe(600);
+    expect(resolveCommandTimeoutSeconds("bash script.sh", commands)).toBe(60);
+  });
+});
+
+describe("TASK-P1.28：withTargetBranchLock 目标分支互斥与白名单", () => {
+  it("规范化分支名并生成位于 .stagent/locks 的白名单路径", () => {
+    const repo = newRepo();
+    expect(sanitizeBranchForLock("main")).toBe("main");
+    expect(sanitizeBranchForLock("feature/alpha-beta")).toBe(
+      "feature_2Falpha-beta",
+    );
+    expect(sanitizeBranchForLock(" refs/heads/main ")).toBe(
+      "refs_2Fheads_2Fmain",
+    );
+
+    const mainLock = targetBranchLockPath(repo, "main");
+    expect(mainLock).toBe(
+      path.join(path.resolve(repo), ".stagent", "locks", "branch-main.lock"),
+    );
+    expect(isContractLockResource(repo, mainLock)).toBe(true);
+
+    const featLock = targetBranchLockPath(repo, "feature/alpha");
+    expect(isContractLockResource(repo, featLock)).toBe(true);
+  });
+
+  it("持锁期间产生租约事件，结束后释放", async () => {
+    const repo = newRepo();
+    const lockKey = targetBranchLockPath(repo, "main");
+
+    const acquired: Array<[string, string]> = [];
+    const released: Array<[string, string | undefined]> = [];
+
+    setContractLockLeaseObserver({
+      acquireLease(resource, owner) {
+        acquired.push([resource, owner]);
+      },
+      renewLease() {
+        return true;
+      },
+      releaseLease(resource, owner) {
+        released.push([resource, owner]);
+        return true;
+      },
+    });
+
+    const val = await withTargetBranchLock(repo, "main", async () => "merged");
+    expect(val).toBe("merged");
+    expect(acquired).toHaveLength(1);
+    expect(acquired[0]?.[0]).toBe(lockKey);
+    const branchOwner = acquired[0]?.[1];
+    const parsedBranchOwner = parseLeaseOwner(branchOwner);
+    expect(parsedBranchOwner.pid).toBe(process.pid);
+    expect(parsedBranchOwner.token.length).toBeGreaterThan(0);
+    expect(released).toEqual([[lockKey, branchOwner]]);
+    if (!diskDeleteBlocked()) expect(fs.existsSync(lockKey)).toBe(false);
+  });
+
+  it("同分支串行排队，不同分支独立互不阻塞", async () => {
+    const repo = newRepo();
+    const order: string[] = [];
+
+    let resolveFirst!: () => void;
+    const firstRunning = new Promise<void>((r) => {
+      resolveFirst = r;
+    });
+
+    // 任务 1：持有 main 锁
+    const p1 = withTargetBranchLock(repo, "main", async () => {
+      order.push("p1-start");
+      resolveFirst();
+      await new Promise((r) => setTimeout(r, 40));
+      order.push("p1-end");
+      return "p1";
+    });
+
+    await firstRunning;
+
+    // 任务 2：竞争同分支 main，必须等 p1-end 后才能开始
+    const p2 = withTargetBranchLock(repo, "main", async () => {
+      order.push("p2-start");
+      return "p2";
+    });
+
+    // 任务 3：不同分支 release，独立获取不被 main 阻塞
+    const p3 = withTargetBranchLock(repo, "release", async () => {
+      order.push("p3-start");
+      return "p3";
+    });
+
+    await Promise.all([p1, p2, p3]);
+
+    expect(order.indexOf("p1-start")).toBe(0);
+    expect(order.indexOf("p1-end")).toBeLessThan(order.indexOf("p2-start"));
+    expect(order).toContain("p3-start");
+  });
+});
