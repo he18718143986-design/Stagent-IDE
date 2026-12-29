@@ -913,4 +913,45 @@ describe("M8 / TASK-D.2 Squash-Merge 与 Git Trailer", () => {
     }
   });
 
+
+  it("W4 leaves a durable pending journal and reserved Nonce when post-commit sidecar write fails", async () => {
+    const contract = makeContract("W4 sidecar write failure");
+    contract.supervisor_metadata = {
+      suggestion_id: "suggestion-w4-sidecar-failure",
+      scheme_item_ids: Array.from({ length: 48 }, (_, index) => `scheme-item-${index}`),
+    };
+    store.save(contract);
+    await orchestrator.approve(contract.contract_id, "tina");
+    await runMockSandboxWorker(orchestrator, contract.contract_id, containerHost);
+    const worktree = path.join(repo, ".stagent", "worktrees", `task-${contract.contract_id}`);
+    fs.mkdirSync(path.join(worktree, "src"), { recursive: true });
+    fs.writeFileSync(path.join(worktree, "src", "sidecar-trigger.ts"), "export const sidecar = true;\n");
+    const outcome = await orchestrator.execute(contract.contract_id);
+
+    const recordsRoot = path.join(repo, ".stagent", "records");
+    fs.mkdirSync(recordsRoot, { recursive: true });
+    fs.writeFileSync(path.join(recordsRoot, contract.contract_id), "block sidecar directory creation");
+
+    await expect(squashMerge({
+      repoRoot: repo,
+      contractId: contract.contract_id,
+      evidence: outcome.evidence,
+      reviewer: "tina",
+    })).rejects.toMatchObject({ code: "E_SCHEME_ITEMS_SIDECAR_PENDING" });
+
+    expect(git(repo, ["log", "-1", "--format=%B"])).toContain(
+      `Stagent-Contract-ID: ${contract.contract_id}`,
+    );
+    expect(fs.existsSync(path.join(
+      repo,
+      ".stagent",
+      "recovery",
+      "scheme-items-pending",
+      `${contract.contract_id}.json`,
+    ))).toBe(true);
+    resetDefaultWitnessNonceStore({ repoRoot: repo });
+    expect(getDefaultWitnessNonceStore({ repoRoot: repo }).listReservedForContract(contract.contract_id).length).toBeGreaterThan(0);
+    expect(store.get(contract.contract_id)?.lifecycle_state).toBe("AUDITED");
+  });
+
 });
