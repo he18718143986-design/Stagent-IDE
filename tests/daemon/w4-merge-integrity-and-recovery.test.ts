@@ -338,9 +338,9 @@ describe("W4 merge integrity, two-phase nonce, recovery, and strict blocked prev
       path.join(stagentDir, "recovery", "scheme-items-pending", `${id}.json`),
       JSON.stringify({ contract_id: id, evidence_id: eviId, scheme_item_ids: ids }),
     );
-    fs.writeFileSync(path.join(repo, "landed-sidecar.ts"), "export const landed = true;\\n");
+    fs.writeFileSync(path.join(repo, "landed-sidecar.ts"), "export const landed = true;\n");
     git(repo, ["add", "landed-sidecar.ts"]);
-    git(repo, ["commit", "-q", "-m", `feat: landed sidecar\\n\\nStagent-Contract-ID: ${id}\\nStagent-Evidence-ID: ${eviId}`]);
+    git(repo, ["commit", "-q", "-m", `feat: landed sidecar\n\nStagent-Contract-ID: ${id}\nStagent-Evidence-ID: ${eviId}`]);
 
     const report = await recoverDaemonState({ repoRoot: repo });
     expect(report.records.find((record) => record.contractId === id)?.to).toBe("MERGED");
@@ -391,9 +391,9 @@ describe("W4 merge integrity, two-phase nonce, recovery, and strict blocked prev
       session_id: "sess-nonce-failure",
       worktree_root: info.worktreePath,
     });
-    fs.writeFileSync(path.join(repo, "nonce-failure.ts"), "export const landed = true;\\n");
+    fs.writeFileSync(path.join(repo, "nonce-failure.ts"), "export const landed = true;\n");
     git(repo, ["add", "nonce-failure.ts"]);
-    git(repo, ["commit", "-q", "-m", `feat: landed\\n\\nStagent-Contract-ID: ${id}\\nStagent-Evidence-ID: ${eviId}`]);
+    git(repo, ["commit", "-q", "-m", `feat: landed\n\nStagent-Contract-ID: ${id}\nStagent-Evidence-ID: ${eviId}`]);
 
     const commitSpy = vi.spyOn(WitnessNonceStore.prototype, "commitNonce")
       .mockImplementation(() => { throw new Error("injected Nonce commit failure"); });
@@ -454,9 +454,9 @@ describe("W4 merge integrity, two-phase nonce, recovery, and strict blocked prev
       session_id: "sess-sidecar-failure",
       worktree_root: info.worktreePath,
     });
-    fs.writeFileSync(path.join(repo, "sidecar-failure.ts"), "export const landed = true;\\n");
+    fs.writeFileSync(path.join(repo, "sidecar-failure.ts"), "export const landed = true;\n");
     git(repo, ["add", "sidecar-failure.ts"]);
-    git(repo, ["commit", "-q", "-m", `feat: landed\\n\\nStagent-Contract-ID: ${id}\\nStagent-Evidence-ID: ${eviId}`]);
+    git(repo, ["commit", "-q", "-m", `feat: landed\n\nStagent-Contract-ID: ${id}\nStagent-Evidence-ID: ${eviId}`]);
 
     const report = await recoverDaemonState({ repoRoot: repo });
     expect(report.records.find((record) => record.contractId === id)?.outcome).toBe("SKIPPED");
