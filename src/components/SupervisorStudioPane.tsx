@@ -41,7 +41,103 @@ export interface SupervisorStudioPaneProps {
   onEmergencyPause?: (() => void) | undefined;
   /** 逐条解锁保护条目（模式切换的真实粒度，避免"一键全解"误操作） */
   onUnlockEntry?: ((id: string) => void) | undefined;
+  /** 合同真实生命周期态，用于展示恢复/中止等状态提示 */
+  lifecycleState?: string | null | undefined;
+  /** 最近一次阻断错误（合并冲突 / 隔离预览阻断 / 清理失败等） */
+  blockedMessage?: string | null | undefined;
   busy?: boolean | undefined;
+}
+
+interface StudioNotice {
+  kind: "blocked" | "recovery";
+  code: string | null;
+  title: string;
+  detail: string;
+  nextStep: string;
+}
+
+function resolveStudioNotice(
+  lifecycleState: string | null | undefined,
+  blockedMessage: string | null | undefined,
+): StudioNotice | null {
+  const msg = blockedMessage?.trim() ?? "";
+  if (msg.includes("E_MERGE_CONFLICT_REQUIRES_REVERIFY")) {
+    return {
+      kind: "blocked",
+      code: "E_MERGE_CONFLICT_REQUIRES_REVERIFY",
+      title: "合并存在冲突 · 已禁止静默丢弃",
+      detail: msg,
+      nextStep:
+        "暂存区已清理，工作树与验收现场已保留。请基于最新主分支重做并重新验证，或中止/人工查看差异。",
+    };
+  }
+  if (msg.includes("E_TARGET_BRANCH_ADVANCED")) {
+    return {
+      kind: "blocked",
+      code: "E_TARGET_BRANCH_ADVANCED",
+      title: "主分支已前进 · 合并已暂停",
+      detail: msg,
+      nextStep:
+        "请先选择「基于当前基线重演」或「放弃本候选」，系统不会自动 rebase。",
+    };
+  }
+  if (msg.includes("E_PREVIEW_CONTAINER_BLOCKED")) {
+    return {
+      kind: "blocked",
+      code: "E_PREVIEW_CONTAINER_BLOCKED",
+      title: "隔离预览不可用 · 已严格阻断",
+      detail: msg,
+      nextStep:
+        "不会回退宿主机执行，也不会生成占位试玩桩。请在配置受批容器运行时后重试。",
+    };
+  }
+  if (msg.includes("E_REAL_PREVIEW_IDENTITY_UNVERIFIED")) {
+    return {
+      kind: "blocked",
+      code: "E_REAL_PREVIEW_IDENTITY_UNVERIFIED",
+      title: "预览候选身份未通过核验",
+      detail: msg,
+      nextStep: "请确认预览响应携带与当前合同匹配的候选身份响应头后再试。",
+    };
+  }
+  if (msg.includes("E_PREVIEW_CLEANUP_FAILED")) {
+    return {
+      kind: "blocked",
+      code: "E_PREVIEW_CLEANUP_FAILED",
+      title: "预览环境清理失败 · 需人工核查",
+      detail: msg,
+      nextStep: "请先确认残留容器或进程已完全退出，再启动下一轮任务或预览。",
+    };
+  }
+  if (msg.includes("E_ALREADY_MERGED")) {
+    return {
+      kind: "blocked",
+      code: "E_ALREADY_MERGED",
+      title: "该验收证据已合入",
+      detail: msg,
+      nextStep: "主分支历史中已存在相同证据记录，无需重复合入。",
+    };
+  }
+  if (lifecycleState === "PENDING_RESUME") {
+    return {
+      kind: "recovery",
+      code: "PENDING_RESUME",
+      title: "任务中断 · 已保留现场等待恢复",
+      detail:
+        msg || "系统已在崩溃恢复时留存工作树与快照，未删除任何未合并改动。",
+      nextStep: "请核对当前工作树改动后选择恢复继续，或中止本合同。",
+    };
+  }
+  if (lifecycleState === "ABORTED") {
+    return {
+      kind: "blocked",
+      code: "ABORTED",
+      title: "任务已中止",
+      detail: msg || "本合同已停止推进，不会再写入主分支。",
+      nextStep: "如需重新实现，请发起新的需求或合同。",
+    };
+  }
+  return null;
 }
 
 function Section(props: { title: string; children: React.ReactNode }) {
@@ -93,6 +189,10 @@ export function SupervisorStudioPane(props: SupervisorStudioPaneProps) {
     );
 
   const canPause = execution?.status === "EXECUTING";
+  const notice = resolveStudioNotice(
+    props.lifecycleState,
+    props.blockedMessage,
+  );
 
   return (
     <div data-testid="supervisor-studio" className="space-y-3 p-3 text-sm">
@@ -116,6 +216,37 @@ export function SupervisorStudioPane(props: SupervisorStudioPaneProps) {
           </span>
         )}
       </div>
+
+      {notice && (
+        <div
+          data-testid={
+            notice.kind === "recovery"
+              ? "studio-recovery-banner"
+              : "studio-blocked-banner"
+          }
+          role="alert"
+          className={
+            notice.kind === "recovery"
+              ? "rounded border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-foreground"
+              : "rounded border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+          }
+        >
+          <div className="flex flex-wrap items-center gap-2 font-semibold">
+            <span>{notice.title}</span>
+            {notice.code ? (
+              <code className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-[10px] text-foreground">
+                {notice.code}
+              </code>
+            ) : null}
+          </div>
+          <p className="mt-1 whitespace-pre-wrap break-words leading-relaxed text-foreground">
+            {notice.detail}
+          </p>
+          <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+            下一步：{notice.nextStep}
+          </p>
+        </div>
+      )}
 
       {execution && (
         <Section title="执行状态">

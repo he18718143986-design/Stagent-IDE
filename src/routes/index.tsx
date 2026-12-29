@@ -2279,27 +2279,34 @@ function Console() {
 
   const handleStartRealPlaytest = useCallback(async () => {
     if (!conn) {
-      setRealPlaytestError("还没连上工作台，请先一键重开。");
+      setRealPlaytestError(
+        "还没连上工作台。请在终端执行 npx tsx bin/stagent.ts open <项目路径> 重新打开，或到设置粘贴访问钥匙。",
+      );
       setStudioViewportOverride("playtest");
       return;
     }
-    // 无选中合同时仍可起试玩桩（空态文案承诺）；Daemon 接受任意 contract_id 写 stub。
-    const playtestContractId = selectedId ?? "playtest-local-stub";
+    if (!selectedId) {
+      setRealPlaytestError(
+        "[E_PREVIEW_CONTAINER_BLOCKED] 未选中合同且未配置隔离的预览容器宿主，已严格阻断真机预览（不启动占位试玩桩）。",
+      );
+      setStudioViewportOverride("playtest");
+      return;
+    }
     setRealPlaytestBusy(true);
     setRealPlaytestError(null);
     try {
       // TASK-P1.34 Q2 默认：挂载判据按 lifecycle MERGED，保持现网行为
       const delivered = consoleMergedPreviewMount(selected);
       const preview = await startRealPlaytest(conn, {
-        contract_id: playtestContractId,
+        contract_id: selectedId,
         title: selected?.intent.title ?? "真机试玩",
         ...(delivered
           ? {
-              // 合入后挂业务成品（本机 Vite 常见端口），不再只起白话桩
+              // 合入后挂业务成品（本机 Vite 常见端口），不回退占位桩
               attach_url: MERGED_PRODUCT_PREVIEW_URLS[0],
               stub: false,
             }
-          : { stub: true }),
+          : { stub: false }),
       });
       setRealPlaytest({
         contract_id: preview.contract_id,
@@ -3311,6 +3318,8 @@ function Console() {
               }
             : null
         }
+        lifecycleState={selected?.lifecycle_state ?? null}
+        blockedMessage={error ?? realPlaytestError}
         busy={busy !== null || protectionBusy}
         onEmergencyPause={() => {
           if (!selected) return;

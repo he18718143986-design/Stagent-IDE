@@ -537,19 +537,16 @@ describe("M8 / TASK-D.2 Squash-Merge 与 Git Trailer", () => {
     return { contract, worktree, evidence: outcome.evidence };
   }
 
-  it("冲突后用 reset --merge 清场：部分冲突时保留用户版本且无冲突标记", async () => {
-    const { contract, evidence } = await setupWorkerChange(
+  it("冲突后用 reset --merge 清场：禁止静默 -X ours，阻断合并并要求用户裁定重验", async () => {
+    const { contract, worktree, evidence } = await setupWorkerChange(
       "直改同一行 + 新增文件",
-      (worktree) => {
-        fs.mkdirSync(path.join(worktree, "src"), { recursive: true });
+      (wt) => {
+        fs.mkdirSync(path.join(wt, "src"), { recursive: true });
         fs.writeFileSync(
-          path.join(worktree, "src", "a.ts"),
+          path.join(wt, "src", "a.ts"),
           "export const a = 2; // worker\n",
         );
-        fs.writeFileSync(
-          path.join(worktree, "src", "b.ts"),
-          "export const b = 2;\n",
-        );
+        fs.writeFileSync(path.join(wt, "src", "b.ts"), "export const b = 2;\n");
       },
       // 用户在验证前于主分支提交了同一行的新版本（真实冲突，基线与证据一致）
       () => {
@@ -561,28 +558,33 @@ describe("M8 / TASK-D.2 Squash-Merge 与 Git Trailer", () => {
       },
     );
 
-    const result = await squashMerge({
-      repoRoot: repo,
-      contractId: contract.contract_id,
-      evidence,
-      reviewer: "tina",
-    });
+    const headBefore = git(repo, ["rev-parse", "HEAD"]).trim();
 
-    expect(result.conflictResolution).toBe("USER_FIRST_DISCARD");
-    expect(result.nothingToMerge).toBe(false);
-    expect(result.commitSha).toMatch(/^[a-f0-9]{40}$/);
+    await expect(
+      squashMerge({
+        repoRoot: repo,
+        contractId: contract.contract_id,
+        evidence,
+        reviewer: "tina",
+      }),
+    ).rejects.toMatchObject({ code: "E_MERGE_CONFLICT_REQUIRES_REVERIFY" });
 
-    const merged = fs.readFileSync(path.join(repo, "src", "a.ts"), "utf8");
-    expect(merged.replace(/\r\n/g, "\n")).toBe("export const a = 3; // user\n");
-    expect(merged).not.toContain("<<<<<<<");
-    expect(merged).not.toContain(">>>>>>>");
-    // 非冲突部分照常合入
-    expect(fs.existsSync(path.join(repo, "src", "b.ts"))).toBe(true);
-    // 工作区干净，没有遗留冲突状态
+    // 主分支 HEAD 与内容未被改动，无冲突标记，工作区干净
+    expect(git(repo, ["rev-parse", "HEAD"]).trim()).toBe(headBefore);
+    const current = fs.readFileSync(path.join(repo, "src", "a.ts"), "utf8");
+    expect(current.replace(/\r\n/g, "\n")).toBe(
+      "export const a = 3; // user\n",
+    );
+    expect(current).not.toContain("<<<<<<<");
+    expect(current).not.toContain(">>>>>>>");
+    expect(fs.existsSync(path.join(repo, "src", "b.ts"))).toBe(false);
     expect(git(repo, ["status", "--porcelain"]).trim()).toBe("");
+    // 合同仍在 AUDITED，Worktree 保留供用户裁定与重新验证
+    expect(store.get(contract.contract_id)?.lifecycle_state).toBe("AUDITED");
+    expect(fs.existsSync(worktree)).toBe(true);
   });
 
-  it("AI 改动全部被用户版本覆盖：不报错、不提交，白话告知以用户为准", async () => {
+  it("仅修改同一行且存在冲突：同样阻断并抛 E_MERGE_CONFLICT_REQUIRES_REVERIFY，不产生提交", async () => {
     const { contract, worktree, evidence } = await setupWorkerChange(
       "只改同一行",
       (wt) => {
@@ -602,18 +604,16 @@ describe("M8 / TASK-D.2 Squash-Merge 与 Git Trailer", () => {
 
     const headBefore = git(repo, ["rev-parse", "HEAD"]).trim();
 
-    const result = await squashMerge({
-      repoRoot: repo,
-      contractId: contract.contract_id,
-      evidence,
-      reviewer: "tina",
-    });
+    await expect(
+      squashMerge({
+        repoRoot: repo,
+        contractId: contract.contract_id,
+        evidence,
+        reviewer: "tina",
+      }),
+    ).rejects.toMatchObject({ code: "E_MERGE_CONFLICT_REQUIRES_REVERIFY" });
 
-    expect(result.nothingToMerge).toBe(true);
-    expect(result.conflictResolution).toBe("USER_FIRST_DISCARD");
-    expect(result.commitSha).toBe("");
-    expect(result.message).toContain("已全部以你为准");
-    // 没有产生新提交，主分支内容 = 用户版本
+    // 没有产生新提交，主分支内容 = 用户版本，工作区干净
     expect(git(repo, ["rev-parse", "HEAD"]).trim()).toBe(headBefore);
     const content = fs.readFileSync(path.join(repo, "src", "a.ts"), "utf8");
     expect(content.replace(/\r\n/g, "\n")).toBe(
@@ -621,7 +621,7 @@ describe("M8 / TASK-D.2 Squash-Merge 与 Git Trailer", () => {
     );
     expect(content).not.toContain("<<<<<<<");
     expect(git(repo, ["status", "--porcelain"]).trim()).toBe("");
-    // 合同仍在 AUDITED，Worktree 保留供 AI 基于最新代码重做
+    // 合同仍在 AUDITED，Worktree 保留供用户裁定与重新验证
     expect(store.get(contract.contract_id)?.lifecycle_state).toBe("AUDITED");
     expect(fs.existsSync(worktree)).toBe(true);
   });

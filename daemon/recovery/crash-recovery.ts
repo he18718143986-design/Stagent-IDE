@@ -8,6 +8,7 @@ import {
   type WorktreeListEntry,
 } from "../git/worktree-manager";
 import { readStateFile, writeStateFile } from "../guard/state-store";
+import { WitnessNonceStore } from "../pipeline/sandbox-witness-nonce";
 import { cleanupStaleGitLocks, type GitLockCleanupResult } from "./git-lock";
 
 /**
@@ -20,20 +21,31 @@ import { cleanupStaleGitLocks, type GitLockCleanupResult } from "./git-lock";
  * - 孤儿 Worktree（无对应合同）→ 安全 prune
  */
 
-export type IntermediateState = "PREPARING" | "EXECUTING" | "VERIFYING";
+export type IntermediateState =
+  "PREPARING" | "EXECUTING" | "VERIFYING" | "AUDITED";
 
 export type RecoveryOutcome =
-  "REVERTED_TO_PENDING_APPROVAL" | "RESUMED" | "ABORTED" | "SKIPPED";
+  | "REVERTED_TO_PENDING_APPROVAL"
+  | "RESUMED"
+  | "ABORTED"
+  | "RECONCILED_MERGED"
+  | "MERGE_INTERRUPTED_RELEASED"
+  | "SKIPPED";
 
 export interface RecoveryRecord {
   contractId: string;
   from: IntermediateState;
   to: string;
   outcome: RecoveryOutcome;
-  reasonCode?: "PREPARATION_INTERRUPTED" | "WORKTREE_LOST";
+  reasonCode?:
+    | "PREPARATION_INTERRUPTED"
+    | "WORKTREE_LOST"
+    | "MERGE_COMMIT_ALREADY_LANDED"
+    | "MERGE_INTERRUPTED";
   worktreeExisted: boolean;
   patchPath?: string;
   evidencePath?: string;
+  commitSha?: string;
 }
 
 export interface RecoveryReport {
@@ -55,8 +67,88 @@ interface RawContract {
   contract_id?: string;
   lifecycle_state?: string;
   approval?: { status?: string; approved_by?: string; approved_at?: string };
-  authorization?: { git?: { task_branch?: string } };
+  authorization?: { git?: { base_branch?: string; task_branch?: string } };
   [key: string]: unknown;
+}
+
+function collectEvidenceIdsForContract(
+  evidenceDir: string,
+  contractId: string,
+): string[] {
+  const prefix = `${contractId}-`;
+  const ids: string[] = [];
+  for (const file of listJsonFiles(evidenceDir)) {
+    const base = path.basename(file);
+    if (!base.startsWith(prefix)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as {
+        evidence_id?: unknown;
+      };
+      if (
+        typeof parsed.evidence_id === "string" &&
+        parsed.evidence_id.trim() !== ""
+      ) {
+        ids.push(parsed.evidence_id.trim());
+      }
+    } catch {
+      // ignore corrupted evidence file here
+    }
+  }
+  return ids;
+}
+
+async function findLandedCommitForContract(
+  repoRoot: string,
+  baseBranch: string | undefined,
+  contractId: string,
+  evidenceIds: readonly string[],
+): Promise<string | null> {
+  const needles = [
+    ...evidenceIds.map((eid) => `Stagent-Evidence-ID: ${eid}`),
+    `Stagent-Contract-ID: ${contractId}`,
+  ];
+  for (const needle of needles) {
+    const res = await execGit(
+      [
+        "log",
+        ...(baseBranch ? [baseBranch] : []),
+        "--fixed-strings",
+        `--grep=${needle}`,
+        "-n",
+        "1",
+        "--format=%H",
+      ],
+      repoRoot,
+    );
+    if (res.exitCode === 0) {
+      const sha = res.stdout.trim();
+      if (/^[a-f0-9]{40}$/i.test(sha)) {
+        return sha;
+      }
+    }
+  }
+  return null;
+}
+
+async function readGitSquashMsg(
+  repoRoot: string,
+): Promise<{ path: string; content: string } | null> {
+  const res = await execGit(
+    ["rev-parse", "--git-path", "SQUASH_MSG"],
+    repoRoot,
+  );
+  if (res.exitCode !== 0) return null;
+  const rawPath = res.stdout.trim();
+  if (!rawPath) return null;
+  const fullPath = path.isAbsolute(rawPath)
+    ? rawPath
+    : path.resolve(repoRoot, rawPath);
+  if (!fs.existsSync(fullPath)) return null;
+  try {
+    return { path: fullPath, content: fs.readFileSync(fullPath, "utf8") };
+  } catch {
+    return null;
+  }
 }
 
 const INTERMEDIATE: IntermediateState[] = [
@@ -201,6 +293,11 @@ export async function recoverDaemonState(options: {
 
   const knownContractIds = new Set<string>();
   const corruptedContractStems = new Set<string>();
+  const nonceStore = new WitnessNonceStore({
+    repoRoot,
+    storageDir: path.join(stagentDir, "security", "nonces"),
+  });
+  const squashMsg = await readGitSquashMsg(repoRoot);
 
   for (const file of contractFiles) {
     report.scannedContracts += 1;
@@ -225,6 +322,106 @@ export async function recoverDaemonState(options: {
     }
     knownContractIds.add(contractId);
     knownContractIds.add(stem);
+
+    if (state === "AUDITED") {
+      const reservedNonces = nonceStore.listReservedForContract(contractId);
+      const squashMatchesContract = Boolean(
+        squashMsg &&
+        (squashMsg.content.includes(`task-${contractId}`) ||
+          squashMsg.content.includes(`task/${contractId}`) ||
+          squashMsg.content.includes(contractId)),
+      );
+      const evidenceIds = collectEvidenceIdsForContract(
+        evidenceDir,
+        contractId,
+      );
+      const baseBranch = contract.authorization?.git?.base_branch;
+      const landedCommitSha =
+        reservedNonces.length > 0 ||
+        squashMatchesContract ||
+        evidenceIds.length > 0
+          ? await findLandedCommitForContract(
+              repoRoot,
+              baseBranch,
+              contractId,
+              evidenceIds,
+            )
+          : null;
+
+      const worktreePath = path.join(
+        stagentDir,
+        "worktrees",
+        `task-${contractId}`,
+      );
+      const realWorktreePath = fs.existsSync(worktreePath)
+        ? fs.realpathSync(worktreePath)
+        : worktreePath;
+      const worktreeExisted =
+        fs.existsSync(worktreePath) &&
+        (registered.size === 0 || registered.has(realWorktreePath));
+
+      if (landedCommitSha) {
+        for (const binding of reservedNonces) {
+          try {
+            nonceStore.commitNonce({
+              nonce: binding.nonce,
+              reservation_id: binding.reservation_id,
+            });
+          } catch (err) {
+            report.errors.push(
+              `commit reserved nonce for '${contractId}' failed: ${(err as Error).message}`,
+            );
+          }
+        }
+        contract.lifecycle_state = "MERGED";
+        writeStateFile(file, contract);
+        report.records.push({
+          contractId,
+          from: "AUDITED",
+          to: "MERGED",
+          outcome: "RECONCILED_MERGED",
+          reasonCode: "MERGE_COMMIT_ALREADY_LANDED",
+          worktreeExisted,
+          commitSha: landedCommitSha,
+        });
+        continue;
+      }
+
+      if (reservedNonces.length > 0 || squashMatchesContract) {
+        if (squashMatchesContract && squashMsg) {
+          // Only clear main repo merge state when SQUASH_MSG explicitly identifies this contract
+          await execGit(["reset", "--merge"], repoRoot);
+          try {
+            if (fs.existsSync(squashMsg.path)) {
+              fs.unlinkSync(squashMsg.path);
+            }
+          } catch {
+            // ignore
+          }
+        }
+        for (const binding of reservedNonces) {
+          try {
+            nonceStore.releaseNonce({
+              nonce: binding.nonce,
+              reservation_id: binding.reservation_id,
+            });
+          } catch (err) {
+            report.errors.push(
+              `release reserved nonce for '${contractId}' failed: ${(err as Error).message}`,
+            );
+          }
+        }
+        report.records.push({
+          contractId,
+          from: "AUDITED",
+          to: "AUDITED",
+          outcome: "MERGE_INTERRUPTED_RELEASED",
+          reasonCode: "MERGE_INTERRUPTED",
+          worktreeExisted,
+        });
+      }
+      continue;
+    }
 
     if (!state || !INTERMEDIATE.includes(state)) continue;
 

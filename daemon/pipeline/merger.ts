@@ -6,7 +6,7 @@ import {
 } from "./evidence-signer";
 import fs from "node:fs";
 import path from "node:path";
-import { createHash, createPublicKey } from "node:crypto";
+import { createHash, createPublicKey, randomBytes } from "node:crypto";
 import { ContractStore } from "./contract-store";
 import {
   archiveContractRecords,
@@ -84,12 +84,14 @@ export interface MergeResult {
   commitMessage: string;
   contract: SoftwareContract;
   worktreeRemoved: boolean;
-  /** P.1 User-First Discard：发生冲突时是否按「用户主分支永远胜出」自动仲裁 */
+  /** W4：保留字段以兼容既有调用方；禁止静默 -X ours 后新合并恒为 null */
   conflictResolution: "USER_FIRST_DISCARD" | null;
   /** AI 改动全部被用户版本覆盖，没有可提交内容（不是错误，需向用户白话说明） */
   nothingToMerge: boolean;
   /** nothingToMerge 时的白话提示 */
   message?: string | undefined;
+  /** W4：合并提交对应的 Git Tree SHA（未注入 changelog 时与验收候选 tree 一致） */
+  mergedTreeSha?: string | undefined;
   /** TASK-C.12d/e：MERGED 后 records 归档结果（失败则不得标交付完成） */
   recordsArchive?: {
     ok: boolean;
@@ -112,6 +114,10 @@ export interface MergeResult {
     delivery_complete: boolean;
   };
 }
+
+/** W4 / §0.6.3：合并冲突禁止静默 -X ours 丢弃，必须清理现场并交由用户裁定与重验 */
+export const E_MERGE_CONFLICT_REQUIRES_REVERIFY =
+  "E_MERGE_CONFLICT_REQUIRES_REVERIFY";
 
 export class MergeGateError extends Error {
   readonly code: string;
@@ -976,6 +982,71 @@ export function ensureChangelogSchemeItemIds(
   return rel.replace(/\\/g, "/");
 }
 
+/**
+ * W4：将超长 scheme_item_ids 原子写入 `.stagent/records/<contractId>/scheme-items.json` sidecar，
+ * 不再修改合并树内的 `docs/system/changelog.md`，以保持 `merged_tree_sha === verified_tree_sha`。
+ */
+export function writeSchemeItemIdsSidecar(
+  repoRoot: string,
+  contractId: string,
+  schemeItemIds: readonly string[],
+): string {
+  const rel = path.join(".stagent", "records", contractId, "scheme-items.json");
+  const abs = path.join(repoRoot, rel);
+  const dir = path.dirname(abs);
+  fs.mkdirSync(dir, { recursive: true });
+  const payload = JSON.stringify(
+    {
+      contract_id: contractId,
+      scheme_item_ids: [...schemeItemIds],
+      recorded_at: new Date().toISOString(),
+    },
+    null,
+    2,
+  );
+  const tmpPath = path.join(
+    dir,
+    `.tmp-scheme-items-${Date.now()}-${randomBytes(4).toString("hex")}`,
+  );
+  try {
+    fs.writeFileSync(tmpPath, payload, "utf8");
+    fs.renameSync(tmpPath, abs);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+  return rel.replace(/\\/g, "/");
+}
+
+/**
+ * W4：在目标分支完整历史中查找携带指定 `Stagent-Evidence-ID` 的审计提交 SHA。
+ * 避免仅检查 `git log -1` 被后续普通提交绕过重复合并防御，也供崩溃恢复对账使用。
+ */
+export async function findMergedCommitByEvidenceId(
+  repoRoot: string,
+  evidenceId: string,
+  branch?: string,
+): Promise<string | null> {
+  const needle = `Stagent-Evidence-ID: ${evidenceId}`;
+  const args = [
+    "log",
+    ...(branch ? [branch] : []),
+    "--fixed-strings",
+    `--grep=${needle}`,
+    "-n",
+    "1",
+    "--format=%H",
+  ];
+  const res = await execGit(args, repoRoot);
+  if (res.exitCode !== 0) return null;
+  const sha = res.stdout.trim();
+  return /^[a-f0-9]{40}$/i.test(sha) ? sha : null;
+}
+
 /** Trailer 行形态：`Key: value`，Key 为字母开头的连字符标识 */
 const TRAILER_LINE_PATTERN = /^[A-Za-z][A-Za-z0-9-]*: /;
 
@@ -1306,14 +1377,19 @@ async function mergeInternal(
     snapshot,
   });
 
-  // 3.7 重复合并防御：主干已存在携带同一 Evidence-ID 的审计提交则拒绝再合一次
-  const headMessage = await execGit(["log", "-1", "--format=%B"], repoRoot);
-  if (
-    headMessage.stdout.includes(`Stagent-Evidence-ID: ${snapshot.evidence_id}`)
-  ) {
+  // 3.7 重复合并防御：检索目标分支完整历史中是否已存在携带同一 Evidence-ID 的审计提交
+  const existingMergeSha = await findMergedCommitByEvidenceId(
+    repoRoot,
+    snapshot.evidence_id,
+    contract.authorization.git.base_branch,
+  );
+  const existingHeadSha =
+    existingMergeSha ??
+    (await findMergedCommitByEvidenceId(repoRoot, snapshot.evidence_id));
+  if (existingHeadSha) {
     throw new MergeGateError(
       "E_ALREADY_MERGED",
-      `Evidence ${snapshot.evidence_id} has already been merged into ${await currentBranchName(repoRoot)}`,
+      `Evidence ${snapshot.evidence_id} has already been merged into ${await currentBranchName(repoRoot)} (${existingHeadSha.slice(0, 12)})`,
     );
   }
 
@@ -1337,8 +1413,12 @@ async function mergeInternal(
         baseCommitSha: snapshot.git_info.base_commit_sha,
       });
 
-      // TASK-P1.73：Nonce 原子消费——合并互斥保护下、前置非破坏性校验与锁内基线重核均已通过后执行。
-      // 校验失败路径（签名/Scope/指纹/候选提交/目标分支前进等）不会到达此处，故不会消耗 Nonce。
+      // W4 两阶段 Nonce 提交：
+      // 校验失败路径不会到达此处；进入 git merge --squash 前先 reserveNonce，
+      // 仅在 git commit 成功后 commitNonce；冲突、空改动或提交失败则 releaseNonce。
+      const nonceStore = getDefaultWitnessNonceStore({ repoRoot });
+      let reservedNonce: { nonce: string; reservation_id: string } | null =
+        null;
       if (snapshot.sandbox_witness?.nonce) {
         assertEvidenceControlAndRevision(
           snapshot,
@@ -1346,108 +1426,153 @@ async function mergeInternal(
           worktreePath,
           {
             contractId: contract.contract_id,
-            consumeNonce: true,
+            consumeNonce: false,
           },
         );
-      }
-
-      // 4. Squash merge（-X ours 兜底用户优先；冲突清场用 reset --merge）
-      let merge = await execGit(["merge", "--squash", branch], repoRoot);
-      let conflictResolution: "USER_FIRST_DISCARD" | null = null;
-      if (merge.exitCode !== 0) {
-        // `git merge --squash` 不产生 MERGE_HEAD，`merge --abort` 必然失败
-        // （fatal: There is no merge to abort），必须用 `reset --merge` 清掉冲突标记。
-        await execGit(["reset", "--merge"], repoRoot);
-        // P.1 User-First Discard Rule（架构 §0.6.4）：不向用户抛 Git 冲突界面，
-        // 冲突处永远以用户当前主分支版本为准，丢弃 Worker 的冲突改动，AI 需基于最新代码重做。
-        merge = await execGit(
-          ["merge", "--squash", "-X", "ours", branch],
-          repoRoot,
-        );
-        if (merge.exitCode === 0) {
-          conflictResolution = "USER_FIRST_DISCARD";
-        } else {
-          await execGit(["reset", "--merge"], repoRoot);
+        try {
+          const reserved = nonceStore.reserveNonce({
+            nonce: snapshot.sandbox_witness.nonce,
+            contract_id:
+              contract.contract_id ??
+              snapshot.sandbox_witness.contract_id ??
+              snapshot.contract_id ??
+              "",
+            contract_revision: contract.contract_revision,
+            worktree_root:
+              worktreePath ?? snapshot.sandbox_witness.worktree_root,
+            session_id: snapshot.sandbox_witness.session_id,
+          });
+          reservedNonce = {
+            nonce: reserved.nonce,
+            reservation_id: reserved.reservation_id,
+          };
+        } catch (err) {
           throw new MergeGateError(
-            "E_MERGE_CONFLICT",
-            `git merge --squash failed: ${merge.stderr || merge.stdout}`,
+            "E_CANNOT_MERGE",
+            `沙箱见证 Nonce 预占失败（${err instanceof Error ? err.message : String(err)}），不能合并`,
           );
         }
       }
 
-      // 4.5 全部丢弃兜底：AI 的改动与主分支冲突且全部以用户版本为准时，
-      // 暂存区没有任何变化，`git commit` 会因 "nothing to commit" 失败。
-      // 这不是错误：明确告诉用户本轮全部以他为准，保留合同与 Worktree 供 AI 重做。
-      const staged = await execGit(["diff", "--cached", "--quiet"], repoRoot);
-      if (staged.exitCode === 0) {
-        return {
-          commitSha: "",
-          commitMessage: "",
-          nothingToMerge: true,
-          conflictResolution,
-        };
-      }
-      if (staged.exitCode > 1) {
-        throw new MergeGateError(
-          "E_GIT_DIFF_FAILED",
-          `git diff --cached failed: ${staged.stderr || staged.stdout}`,
-        );
-      }
+      const releaseReservedNonce = () => {
+        if (!reservedNonce) return;
+        try {
+          nonceStore.releaseNonce(reservedNonce);
+        } catch {
+          // 保留磁盘状态供 crash-recovery 处理
+        }
+        reservedNonce = null;
+      };
 
-      // 5. 生成 Trailer 提交
-      //    Evidence-Hash = 磁盘证据文件字节哈希，写入提交后任何人可用系统 shasum 复算
-      const evidenceHash = createHash("sha256")
-        .update(fs.readFileSync(evidencePath))
-        .digest("hex");
-      // TASK-L.13：Scheme-Items 超长时先截断为合同号，并把全量 id 写入 changelog 再入暂存
-      const schemeItemsMeta = resolveSchemeItemsTrailerValue(
-        contract.contract_id,
-        contract.supervisor_metadata?.scheme_item_ids,
-      );
-      if (schemeItemsMeta.truncated) {
-        const changelogRel = ensureChangelogSchemeItemIds(
-          repoRoot,
+      let committed = false;
+      try {
+        // 4. Squash merge（W4 / §0.6.3：禁止静默 -X ours，冲突即 reset --merge 并抛 E_MERGE_CONFLICT_REQUIRES_REVERIFY）
+        const merge = await execGit(["merge", "--squash", branch], repoRoot);
+        if (merge.exitCode !== 0) {
+          // `git merge --squash` 不产生 MERGE_HEAD，`merge --abort` 必然失败，
+          // 必须用 `reset --merge` 清掉冲突标记。
+          await execGit(["reset", "--merge"], repoRoot);
+          releaseReservedNonce();
+          throw new MergeGateError(
+            E_MERGE_CONFLICT_REQUIRES_REVERIFY,
+            `合并与主分支存在冲突，已停止并清理暂存区；已禁用静默 -X ours 丢弃改动（架构 §0.6.3）。` +
+              `请由用户裁定：基于最新主分支重演并重新验证，或中止/人工核对差异。` +
+              (merge.stderr || merge.stdout
+                ? ` 详情：${(merge.stderr || merge.stdout).trim()}`
+                : ""),
+          );
+        }
+
+        // 4.5 暂存区无差异兜底：不提交、释放预占 Nonce，保留合同与 Worktree
+        const staged = await execGit(["diff", "--cached", "--quiet"], repoRoot);
+        if (staged.exitCode === 0) {
+          releaseReservedNonce();
+          return {
+            commitSha: "",
+            commitMessage: "",
+            mergedTreeSha: undefined,
+            nothingToMerge: true,
+            conflictResolution: null as "USER_FIRST_DISCARD" | null,
+          };
+        }
+        if (staged.exitCode > 1) {
+          await execGit(["reset", "--merge"], repoRoot);
+          releaseReservedNonce();
+          throw new MergeGateError(
+            "E_GIT_DIFF_FAILED",
+            `git diff --cached failed: ${staged.stderr || staged.stdout}`,
+          );
+        }
+
+        // 5. 生成 Trailer 提交
+        //    Evidence-Hash = 磁盘证据文件字节哈希，写入提交后任何人可用系统 shasum 复算
+        const evidenceHash = createHash("sha256")
+          .update(fs.readFileSync(evidencePath))
+          .digest("hex");
+        // W4：Scheme-Items 超长时截断为合同号，并将全量 id 写入 .stagent/records sidecar，
+        // 严禁在合并提交中改写 docs/system/changelog.md，确保 merged_tree_sha === verified_tree_sha。
+        const schemeItemsMeta = resolveSchemeItemsTrailerValue(
           contract.contract_id,
-          schemeItemsMeta.fullIds,
+          contract.supervisor_metadata?.scheme_item_ids,
         );
-        const addCl = await execGit(["add", "--", changelogRel], repoRoot);
-        if (addCl.exitCode !== 0) {
+        if (schemeItemsMeta.truncated) {
+          writeSchemeItemIdsSidecar(
+            repoRoot,
+            contract.contract_id,
+            schemeItemsMeta.fullIds,
+          );
+        }
+
+        const message = buildMergeCommitMessage(
+          contract,
+          snapshot,
+          options.reviewer,
+          null,
+          {
+            evidenceHash,
+            evidenceSha256: canonicalHash,
+            evidenceSignature: signatureRecord.signature,
+          },
+        );
+        // TASK-D.2b：Trailer 尺寸红线；Scheme-Items 已在上方按规格截断，其余键仍禁止静默截断
+        assertTrailerBounds(message);
+        const commit = await execGit(["commit", "-m", message], repoRoot);
+        if (commit.exitCode !== 0) {
+          await execGit(["reset", "--merge"], repoRoot);
+          releaseReservedNonce();
           throw new MergeGateError(
             "E_COMMIT_FAILED",
-            `无法将 changelog 方案条目清单纳入暂存：${addCl.stderr || addCl.stdout}`,
+            `git commit failed: ${commit.stderr || commit.stdout}`,
           );
         }
-      }
-
-      const message = buildMergeCommitMessage(
-        contract,
-        snapshot,
-        options.reviewer,
-        conflictResolution,
-        {
-          evidenceHash,
-          evidenceSha256: canonicalHash,
-          evidenceSignature: signatureRecord.signature,
-        },
-      );
-      // TASK-D.2b：Trailer 尺寸红线；Scheme-Items 已在上方按规格截断，其余键仍禁止静默截断
-      assertTrailerBounds(message);
-      const commit = await execGit(["commit", "-m", message], repoRoot);
-      if (commit.exitCode !== 0) {
-        throw new MergeGateError(
-          "E_COMMIT_FAILED",
-          `git commit failed: ${commit.stderr || commit.stdout}`,
+        committed = true;
+        const shaResult = await execGit(["rev-parse", "HEAD"], repoRoot);
+        const commitSha = shaResult.stdout.trim();
+        const treeResult = await execGit(
+          ["rev-parse", "HEAD^{tree}"],
+          repoRoot,
         );
-      }
-      const shaResult = await execGit(["rev-parse", "HEAD"], repoRoot);
-      const commitSha = shaResult.stdout.trim();
+        const mergedTreeSha =
+          treeResult.exitCode === 0 ? treeResult.stdout.trim() : undefined;
 
-      return {
-        commitSha,
-        commitMessage: message,
-        nothingToMerge: false,
-        conflictResolution,
-      };
+        if (reservedNonce) {
+          nonceStore.commitNonce(reservedNonce);
+          reservedNonce = null;
+        }
+
+        return {
+          commitSha,
+          commitMessage: message,
+          mergedTreeSha,
+          nothingToMerge: false,
+          conflictResolution: null as "USER_FIRST_DISCARD" | null,
+        };
+      } catch (err) {
+        if (!committed) {
+          releaseReservedNonce();
+        }
+        throw err;
+      }
     },
   );
 
@@ -1459,7 +1584,7 @@ async function mergeInternal(
       worktreeRemoved: false,
       conflictResolution: lockedSection.conflictResolution,
       nothingToMerge: true,
-      message: "本轮改动与你的修改冲突，已全部以你为准",
+      message: "暂存区没有可合并改动，未产生提交",
     };
   }
 
@@ -1467,6 +1592,7 @@ async function mergeInternal(
     commitSha,
     commitMessage: message,
     conflictResolution,
+    mergedTreeSha,
   } = lockedSection;
 
   // 6. 清理 Worktree 与任务分支
@@ -1544,6 +1670,7 @@ async function mergeInternal(
     worktreeRemoved,
     conflictResolution,
     nothingToMerge: false,
+    ...(mergedTreeSha ? { mergedTreeSha } : {}),
     recordsArchive: {
       ok: archive.ok,
       records_dir: archive.records_dir,

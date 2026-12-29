@@ -29,6 +29,10 @@ export interface WitnessNonceBinding {
   readonly created_at: string;
   consumed: boolean;
   consumed_at?: string;
+  /** W4 two-phase reservation fields (backward-compatible with existing files). */
+  reserved?: boolean;
+  reserved_at?: string;
+  reservation_id?: string;
 }
 
 export interface WitnessNonceStoreOptions {
@@ -172,6 +176,15 @@ export class WitnessNonceStore {
               created_at: data.created_at,
               consumed: data.consumed,
               ...(data.consumed_at ? { consumed_at: data.consumed_at } : {}),
+              ...(typeof data.reserved === "boolean"
+                ? { reserved: data.reserved }
+                : {}),
+              ...(typeof data.reserved_at === "string"
+                ? { reserved_at: data.reserved_at }
+                : {}),
+              ...(typeof data.reservation_id === "string"
+                ? { reservation_id: data.reservation_id }
+                : {}),
             };
             this.nonces.set(binding.nonce, binding);
             recovered++;
@@ -248,10 +261,14 @@ export class WitnessNonceStore {
     return binding;
   }
 
-  /**
-   * 核验并原子消费 Nonce（单次使用，重放即拒），并同步原子落盘持久化消费标记
-   */
-  public verifyAndConsume(params: {
+  private persistBinding(binding: WitnessNonceBinding): void {
+    if (this.storageDir) {
+      const filePath = path.join(this.storageDir, `${binding.nonce}.json`);
+      writeAtomic(filePath, JSON.stringify(binding, null, 2));
+    }
+  }
+
+  private assertBindingMatches(params: {
     nonce: string | undefined | null;
     contract_id: string;
     contract_revision: number;
@@ -313,17 +330,169 @@ export class WitnessNonceStore {
       );
     }
 
+    return binding;
+  }
+
+  /**
+   * 核验并原子消费 Nonce（单次使用，重放即拒），并同步原子落盘持久化消费标记
+   */
+  public verifyAndConsume(params: {
+    nonce: string | undefined | null;
+    contract_id: string;
+    contract_revision: number;
+    worktree_root: string;
+    session_id?: string | undefined;
+  }): WitnessNonceBinding {
+    const binding = this.assertBindingMatches(params);
+
+    if (binding.reserved) {
+      throw new WitnessNonceError(
+        "E_NONCE_ALREADY_RESERVED",
+        `沙箱见证 Nonce 正处于合并预占状态，拒绝并发或重复消费: ${binding.nonce}`,
+      );
+    }
+
     // 原子标记已消费
     binding.consumed = true;
     binding.consumed_at = new Date().toISOString();
+    delete binding.reserved;
+    delete binding.reserved_at;
+    delete binding.reservation_id;
 
     // 磁盘强一致同步落盘已消费标记，严禁只存未消费项导致重启后放行重放
-    if (this.storageDir) {
-      const filePath = path.join(this.storageDir, `${binding.nonce}.json`);
-      writeAtomic(filePath, JSON.stringify(binding, null, 2));
+    this.persistBinding(binding);
+
+    return binding;
+  }
+
+  /**
+   * W4 两阶段提交第 1 阶段：在 git merge --squash 前原子预占 Nonce。
+   * 崩溃或中止时可通过 releaseNonce 回滚，成功提交后再通过 commitNonce 永久消费。
+   */
+  public reserveNonce(params: {
+    nonce: string | undefined | null;
+    contract_id: string;
+    contract_revision: number;
+    worktree_root: string;
+    session_id?: string | undefined;
+    reservation_id?: string | undefined;
+  }): WitnessNonceBinding & { reservation_id: string } {
+    const binding = this.assertBindingMatches(params);
+
+    if (binding.reserved) {
+      throw new WitnessNonceError(
+        "E_NONCE_ALREADY_RESERVED",
+        `沙箱见证 Nonce 已被预占，请等待在途合并结束或先执行崩溃恢复: ${binding.nonce}`,
+      );
+    }
+
+    const reservationId = params.reservation_id ?? crypto.randomUUID();
+    binding.reserved = true;
+    binding.reserved_at = new Date().toISOString();
+    binding.reservation_id = reservationId;
+    this.persistBinding(binding);
+
+    return binding as WitnessNonceBinding & { reservation_id: string };
+  }
+
+  /**
+   * W4 两阶段提交第 2 阶段（成功）：仅在 git commit 落地后原子标记已消费并落盘。
+   */
+  public commitNonce(params: {
+    nonce: string;
+    reservation_id?: string | undefined;
+  }): WitnessNonceBinding {
+    const binding = this.nonces.get(params.nonce);
+    if (!binding) {
+      throw new WitnessNonceError(
+        "E_NONCE_NOT_FOUND",
+        `未知或未登记的沙箱见证 Nonce: ${params.nonce}`,
+      );
+    }
+
+    if (binding.consumed) {
+      return binding;
+    }
+
+    if (
+      params.reservation_id !== undefined &&
+      binding.reservation_id !== undefined &&
+      binding.reservation_id !== params.reservation_id
+    ) {
+      throw new WitnessNonceError(
+        "E_NONCE_RESERVATION_MISMATCH",
+        `Nonce 预占标识不匹配: 预期 ${params.reservation_id}, 实际为 ${binding.reservation_id}`,
+      );
+    }
+
+    binding.consumed = true;
+    binding.consumed_at = new Date().toISOString();
+    delete binding.reserved;
+    delete binding.reserved_at;
+    delete binding.reservation_id;
+    this.persistBinding(binding);
+
+    return binding;
+  }
+
+  /**
+   * W4 两阶段提交回滚（冲突 / 无改动 / 提交失败 / 崩溃恢复）：释放预占，不误烧 Nonce。
+   */
+  public releaseNonce(params: {
+    nonce: string;
+    reservation_id?: string | undefined;
+  }): WitnessNonceBinding {
+    const binding = this.nonces.get(params.nonce);
+    if (!binding) {
+      throw new WitnessNonceError(
+        "E_NONCE_NOT_FOUND",
+        `未知或未登记的沙箱见证 Nonce: ${params.nonce}`,
+      );
+    }
+
+    if (binding.consumed) {
+      throw new WitnessNonceError(
+        "E_NONCE_ALREADY_CONSUMED",
+        `沙箱见证 Nonce 已正式消费，无法释放: ${params.nonce}`,
+      );
+    }
+
+    if (
+      params.reservation_id !== undefined &&
+      binding.reservation_id !== undefined &&
+      binding.reservation_id !== params.reservation_id
+    ) {
+      throw new WitnessNonceError(
+        "E_NONCE_RESERVATION_MISMATCH",
+        `Nonce 预占标识不匹配: 预期 ${params.reservation_id}, 实际为 ${binding.reservation_id}`,
+      );
+    }
+
+    if (binding.reserved) {
+      delete binding.reserved;
+      delete binding.reserved_at;
+      delete binding.reservation_id;
+      this.persistBinding(binding);
     }
 
     return binding;
+  }
+
+  /**
+   * 供崩溃恢复扫描某合同下仍处于预占态（未消费）的 Nonce 记录。
+   */
+  public listReservedForContract(contractId: string): WitnessNonceBinding[] {
+    const results: WitnessNonceBinding[] = [];
+    for (const binding of this.nonces.values()) {
+      if (
+        binding.contract_id === contractId &&
+        binding.reserved === true &&
+        !binding.consumed
+      ) {
+        results.push(binding);
+      }
+    }
+    return results;
   }
 
   public peek(nonce: string): WitnessNonceBinding | undefined {
@@ -389,6 +558,9 @@ export class WitnessNonceStore {
         if (now - consumedTime >= consumedTtlMs) {
           shouldPrune = true;
         }
+      } else if (binding.reserved === true) {
+        // 预占中的 Nonce 需交由崩溃恢复处理，TTL GC 绝不误删
+        shouldPrune = false;
       } else {
         const createdTime = new Date(binding.created_at).getTime();
         if (now - createdTime >= unconsumedTtlMs) {

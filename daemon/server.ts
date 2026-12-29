@@ -106,11 +106,9 @@ import { recordConfirmAuthorizations } from "./supervisor/authorization-allowlis
 import type { ScopePlan } from "../src/lib/journey/scope-plan";
 import {
   createRealPreviewServer,
-  writeRealPlaytestStub,
   type RealPreviewServer,
 } from "./supervisor/preview/real-preview-server";
 import {
-  findStaticPreviewRoot,
   NO_PREVIEW_PLAIN_MESSAGE,
   pickPreviewCommand,
   startAppPreview,
@@ -1828,16 +1826,19 @@ export class StagentDaemon {
       });
     }
 
-    // 3) 显式桩页
+    // 3) W8a / D6: 严格阻断——不回退到占位试玩桩页面
     if (input.stub === true) {
-      const rootDir = path.join(
-        this.repoRoot,
-        ".stagent",
-        "real-preview",
-        contractId,
-      );
-      writeRealPlaytestStub(rootDir, input.title ?? "真机试玩");
-      return this.mountRealPreviewServer(contractId, { rootDir });
+      const payload: RealPlaytestStatusPayload = {
+        contract_id: contractId,
+        url: "",
+        port: 0,
+        status: "ERROR",
+        owned: false,
+        message: `[${E_PREVIEW_CONTAINER_BLOCKED}] 未配置隔离的预览容器宿主，已严格阻断真机预览（不生成占位试玩桩，也不回退宿主机执行）。`,
+        updated_at: new Date().toISOString(),
+      };
+      this.emitRealPlaytestStatus(payload);
+      return payload;
     }
 
     // 4) TASK-L.5：Worktree 真实应用 / 静态回退
@@ -1938,35 +1939,31 @@ export class StagentDaemon {
         });
       }
 
-      const staticRoot = findStaticPreviewRoot(worktreeDir);
-      if (staticRoot) {
-        return this.mountRealPreviewServer(contractId, {
-          rootDir: staticRoot,
-        });
-      }
-
       const payload: RealPlaytestStatusPayload = {
         contract_id: contractId,
         url: "",
         port: 0,
         status: "ERROR",
         owned: false,
-        message: NO_PREVIEW_PLAIN_MESSAGE,
+        message: `[${E_PREVIEW_CONTAINER_BLOCKED}] 未配置隔离的预览容器宿主，已严格阻断真机预览（不回退静态目录或宿主机执行）。`,
         updated_at: new Date().toISOString(),
       };
       this.emitRealPlaytestStatus(payload);
       return payload;
     }
 
-    // 5) 无 Worktree：保留产品壳桩页（兼容 S.6b 无业务仓库走通）
-    const rootDir = path.join(
-      this.repoRoot,
-      ".stagent",
-      "real-preview",
-      contractId,
-    );
-    writeRealPlaytestStub(rootDir, input.title ?? "真机试玩");
-    return this.mountRealPreviewServer(contractId, { rootDir });
+    // 5) W8a / D6: 无 Worktree 时同样严格阻断，不回退占位试玩桩
+    const payload: RealPlaytestStatusPayload = {
+      contract_id: contractId,
+      url: "",
+      port: 0,
+      status: "ERROR",
+      owned: false,
+      message: `[${E_PREVIEW_CONTAINER_BLOCKED}] 当前未配置隔离的预览容器宿主或候选工作树，已严格阻断真机预览（零回退）。`,
+      updated_at: new Date().toISOString(),
+    };
+    this.emitRealPlaytestStatus(payload);
+    return payload;
   }
 
   private async mountRealPreviewServer(
