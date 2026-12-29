@@ -488,6 +488,14 @@ jobs:
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
         run: node scripts/verify-env.mjs --env-only
 
+      - name: Verify Apple Silicon runner architecture
+        id: macos-architecture
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
+        run: |
+          echo "Runner architecture: $(uname -m)"
+          sysctl -n machdep.cpu.brand_string || true
+          test "$(uname -m)" = "arm64"
+
       - name: Install dependencies (locked)
         id: install
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
