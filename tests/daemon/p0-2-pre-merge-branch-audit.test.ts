@@ -17,6 +17,7 @@ import {
   type SoftwareContract,
 } from "../../src/lib/contract.schema";
 import { git } from "../helpers/git";
+import { useIsolatedEvidenceSignerKeys } from "../helpers/isolated-signer";
 import type { EvidenceBundle } from "../../src/lib/evidence.schema";
 import { CandidateScopeViolationError } from "../../daemon/pipeline/candidate-scope-audit";
 
@@ -36,6 +37,7 @@ describe("TASK-P0.2 / 全量候选变更门禁集成测试", () => {
   let store: ContractStore;
   let orchestrator: ContractOrchestrator;
   let containerHost: ReturnType<typeof createMockContainerHost>;
+  let signerKeys: ReturnType<typeof useIsolatedEvidenceSignerKeys>;
 
   const makeContract = (
     title: string,
@@ -106,6 +108,7 @@ describe("TASK-P0.2 / 全量候选变更门禁集成测试", () => {
   }
 
   beforeEach(() => {
+    signerKeys = useIsolatedEvidenceSignerKeys("stagent-p02-keys-");
     repo = fs.mkdtempSync(path.join(os.tmpdir(), "stagent-p0-2-"));
     git(repo, ["init", "-q", "-b", "main"]);
     git(repo, ["config", "user.email", "t@example.com"]);
@@ -128,6 +131,7 @@ describe("TASK-P0.2 / 全量候选变更门禁集成测试", () => {
   });
 
   afterEach(() => {
+    signerKeys.cleanup();
     safeRmSync(repo);
   });
 

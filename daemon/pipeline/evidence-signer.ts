@@ -196,63 +196,183 @@ export function savePrivateKeyWith0400(
   }
 }
 
-let memoryCachedDefaultKeyPair: {
-  privateKeyPem: string;
-  publicKeyPem: string;
-} | null = null;
+const memoryCachedKeyPairs = new Map<
+  string,
+  { privateKeyPem: string; publicKeyPem: string }
+>();
+
+/** 清空默认密钥对内存缓存（供测试隔离切换密钥路径时调用） */
+export function resetDefaultKeyPairCache(): void {
+  memoryCachedKeyPairs.clear();
+}
+
+function cacheKeyForPaths(privPath: string, pubPath: string): string {
+  return `${path.resolve(privPath)}\0${path.resolve(pubPath)}`;
+}
+
+function readValidKeyPair(
+  privPath: string,
+  pubPath: string,
+): { privateKeyPem: string; publicKeyPem: string } | null {
+  if (!fs.existsSync(privPath) || !fs.existsSync(pubPath)) {
+    return null;
+  }
+  try {
+    assertPrivateKeySecurity(privPath);
+    return {
+      privateKeyPem: fs.readFileSync(privPath, "utf8"),
+      publicKeyPem: fs.readFileSync(pubPath, "utf8"),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeFileAtomic(
+  destPath: string,
+  content: string,
+  mode?: number,
+): void {
+  const dir = path.dirname(destPath);
+  const tmpPath = path.join(
+    dir,
+    `.tmp-${path.basename(destPath)}-${process.pid}-${crypto.randomBytes(6).toString("hex")}`,
+  );
+  try {
+    fs.writeFileSync(tmpPath, content, {
+      encoding: "utf8",
+      ...(mode !== undefined ? { mode } : {}),
+    });
+    if (mode !== undefined && process.platform !== "win32") {
+      fs.chmodSync(tmpPath, mode);
+    }
+    fs.renameSync(tmpPath, destPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+function sleepSync(ms: number): void {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      // fallback busy wait
+    }
+  }
+}
 
 /**
- * 获取或安全初始化系统私钥
+ * 获取或安全初始化系统私钥（跨进程互斥，禁止并发覆盖另一进程的密钥对）
  */
 export function ensureDefaultKeyPair(): {
   privateKeyPem: string;
   publicKeyPem: string;
 } {
-  if (memoryCachedDefaultKeyPair) {
-    return memoryCachedDefaultKeyPair;
-  }
-
   const privPath =
     process.env["STAGENT_EVIDENCE_PRIVATE_KEY_PATH"] ||
     getDefaultPrivateKeyPath();
   const pubPath =
     process.env["STAGENT_EVIDENCE_PUBLIC_KEY_PATH"] ||
     getDefaultPublicKeyPath();
+  const cacheKey = cacheKeyForPaths(privPath, pubPath);
 
-  if (fs.existsSync(privPath) && fs.existsSync(pubPath)) {
-    try {
-      assertPrivateKeySecurity(privPath);
-      memoryCachedDefaultKeyPair = {
-        privateKeyPem: fs.readFileSync(privPath, "utf8"),
-        publicKeyPem: fs.readFileSync(pubPath, "utf8"),
-      };
-      return memoryCachedDefaultKeyPair;
-    } catch {
-      // ignore and regenerate
-    }
+  const cached = memoryCachedKeyPairs.get(cacheKey);
+  if (cached) {
+    return cached;
   }
 
-  // 如果不存在，安全初始化生成并写入
-  const keyPair = generateEvidenceKeyPair();
+  const existing = readValidKeyPair(privPath, pubPath);
+  if (existing) {
+    memoryCachedKeyPairs.set(cacheKey, existing);
+    return existing;
+  }
+
+  const keyDir = path.dirname(privPath);
+  const lockPath = path.join(keyDir, ".evidence-ed25519.init.lock");
+  let lockFd: number | null = null;
+
   try {
-    savePrivateKeyWith0400(privPath, keyPair.privateKeyPem);
-    if (fs.existsSync(pubPath)) {
+    fs.mkdirSync(keyDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.dirname(pubPath), { recursive: true, mode: 0o700 });
+
+    // 短暂自旋获取排他初始化锁，防止多进程并发生成不同密钥对互相覆盖公钥
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
       try {
-        fs.unlinkSync(pubPath);
+        lockFd = fs.openSync(lockPath, "wx", 0o600);
+        break;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code !== "EEXIST") throw err;
+        try {
+          const stat = fs.statSync(lockPath);
+          if (Date.now() - stat.mtimeMs > 10_000) {
+            fs.unlinkSync(lockPath);
+            continue;
+          }
+        } catch {
+          // lock was released
+        }
+        const peerPair = readValidKeyPair(privPath, pubPath);
+        if (peerPair) {
+          memoryCachedKeyPairs.set(cacheKey, peerPair);
+          return peerPair;
+        }
+        sleepSync(20);
+      }
+    }
+
+    // 持锁后二次确认：若其他进程已完成初始化则直接复用，绝不覆盖
+    const afterLock = readValidKeyPair(privPath, pubPath);
+    if (afterLock) {
+      memoryCachedKeyPairs.set(cacheKey, afterLock);
+      return afterLock;
+    }
+
+    const keyPair = generateEvidenceKeyPair();
+    writeFileAtomic(privPath, keyPair.privateKeyPem, 0o400);
+    writeFileAtomic(pubPath, keyPair.publicKeyPem, 0o644);
+    const initialized = {
+      privateKeyPem: keyPair.privateKeyPem,
+      publicKeyPem: keyPair.publicKeyPem,
+    };
+    memoryCachedKeyPairs.set(cacheKey, initialized);
+    return initialized;
+  } catch {
+    // 降级：若并发竞争方已完成落盘则复用磁盘结果，否则使用内存有效密钥对
+    const fallback = readValidKeyPair(privPath, pubPath);
+    if (fallback) {
+      memoryCachedKeyPairs.set(cacheKey, fallback);
+      return fallback;
+    }
+    const keyPair = generateEvidenceKeyPair();
+    const ephemeral = {
+      privateKeyPem: keyPair.privateKeyPem,
+      publicKeyPem: keyPair.publicKeyPem,
+    };
+    memoryCachedKeyPairs.set(cacheKey, ephemeral);
+    return ephemeral;
+  } finally {
+    if (lockFd !== null) {
+      try {
+        fs.closeSync(lockFd);
+      } catch {
+        // ignore
+      }
+      try {
+        if (fs.existsSync(lockPath)) fs.unlinkSync(lockPath);
       } catch {
         // ignore
       }
     }
-    fs.writeFileSync(pubPath, keyPair.publicKeyPem, "utf8");
-  } catch {
-    // 降级使用内存中的有效密钥对，保障执行韧性
   }
-
-  memoryCachedDefaultKeyPair = {
-    privateKeyPem: keyPair.privateKeyPem,
-    publicKeyPem: keyPair.publicKeyPem,
-  };
-  return memoryCachedDefaultKeyPair;
 }
 
 /**

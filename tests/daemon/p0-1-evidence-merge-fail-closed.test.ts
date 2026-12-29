@@ -12,6 +12,7 @@ import { execFileSync } from "node:child_process";
 
 import { safeRmSync } from "../helpers/tmp";
 import { git } from "../helpers/git";
+import { useIsolatedEvidenceSignerKeys } from "../helpers/isolated-signer";
 import { ContractStore } from "../../daemon/pipeline/contract-store";
 import { ContractOrchestrator } from "../../daemon/pipeline/orchestrator";
 import {
@@ -248,6 +249,7 @@ describe("TASK-P0.1 端到端：真实证据快照 + squashMerge", () => {
   let store: ContractStore;
   let orchestrator: ContractOrchestrator;
   let containerHost: ReturnType<typeof createMockContainerHost>;
+  let signerKeys: ReturnType<typeof useIsolatedEvidenceSignerKeys>;
 
   const makeContract = (title: string) => {
     const draft = createContractDraft({
@@ -338,6 +340,7 @@ describe("TASK-P0.1 端到端：真实证据快照 + squashMerge", () => {
   };
 
   beforeEach(() => {
+    signerKeys = useIsolatedEvidenceSignerKeys("stagent-p01-keys-");
     repo = fs.mkdtempSync(path.join(os.tmpdir(), "stagent-p01-"));
     git(repo, ["init", "-q", "-b", "main"]);
     git(repo, ["config", "user.email", "t@example.com"]);
@@ -356,6 +359,7 @@ describe("TASK-P0.1 端到端：真实证据快照 + squashMerge", () => {
   });
 
   afterEach(() => {
+    signerKeys.cleanup();
     safeRmSync(repo);
   });
 

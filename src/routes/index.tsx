@@ -3319,7 +3319,7 @@ function Console() {
             : null
         }
         lifecycleState={selected?.lifecycle_state ?? null}
-        blockedMessage={error ?? realPlaytestError}
+        blockedMessage={error}
         busy={busy !== null || protectionBusy}
         onEmergencyPause={() => {
           if (!selected) return;

@@ -92,6 +92,8 @@ export interface MergeResult {
   message?: string | undefined;
   /** W4：合并提交对应的 Git Tree SHA（未注入 changelog 时与验收候选 tree 一致） */
   mergedTreeSha?: string | undefined;
+  /** W4：验收候选提交对应的 Git Tree SHA */
+  verifiedTreeSha?: string | undefined;
   /** TASK-C.12d/e：MERGED 后 records 归档结果（失败则不得标交付完成） */
   recordsArchive?: {
     ok: boolean;
@@ -118,6 +120,9 @@ export interface MergeResult {
 /** W4 / §0.6.3：合并冲突禁止静默 -X ours 丢弃，必须清理现场并交由用户裁定与重验 */
 export const E_MERGE_CONFLICT_REQUIRES_REVERIFY =
   "E_MERGE_CONFLICT_REQUIRES_REVERIFY";
+
+/** W4：合并暂存树与已验证候选树不一致，阻断提交 */
+export const E_MERGE_TREE_MISMATCH = "E_MERGE_TREE_MISMATCH";
 
 export class MergeGateError extends Error {
   readonly code: string;
@@ -1504,24 +1509,47 @@ async function mergeInternal(
           );
         }
 
+        // 4.6 W4 树一致性核验：当基线提交仍是候选提交的祖先时，squash 暂存树必须严格等于已验证候选树
+        const baseCommitSha = snapshot.git_info.base_commit_sha;
+        const candidateCommitSha = snapshot.worktree_snapshot.head_sha;
+        let verifiedTreeSha: string | undefined;
+        const ancestorCheck = await execGit(
+          ["merge-base", "--is-ancestor", baseCommitSha, candidateCommitSha],
+          repoRoot,
+        );
+        if (ancestorCheck.exitCode === 0) {
+          const [verifiedTreeRes, stagedTreeRes] = await Promise.all([
+            execGit(["rev-parse", `${candidateCommitSha}^{tree}`], repoRoot),
+            execGit(["write-tree"], repoRoot),
+          ]);
+          const expectedTree =
+            verifiedTreeRes.exitCode === 0 ? verifiedTreeRes.stdout.trim() : "";
+          const stagedTree =
+            stagedTreeRes.exitCode === 0 ? stagedTreeRes.stdout.trim() : "";
+          if (expectedTree) {
+            verifiedTreeSha = expectedTree;
+          }
+          if (expectedTree && stagedTree && expectedTree !== stagedTree) {
+            await execGit(["reset", "--merge"], repoRoot);
+            releaseReservedNonce();
+            throw new MergeGateError(
+              E_MERGE_TREE_MISMATCH,
+              `合并暂存树 ${stagedTree.slice(0, 12)} 与已验证候选树 ${expectedTree.slice(0, 12)} 不一致，已停止合并并清理暂存区`,
+            );
+          }
+        }
+
         // 5. 生成 Trailer 提交
         //    Evidence-Hash = 磁盘证据文件字节哈希，写入提交后任何人可用系统 shasum 复算
         const evidenceHash = createHash("sha256")
           .update(fs.readFileSync(evidencePath))
           .digest("hex");
-        // W4：Scheme-Items 超长时截断为合同号，并将全量 id 写入 .stagent/records sidecar，
-        // 严禁在合并提交中改写 docs/system/changelog.md，确保 merged_tree_sha === verified_tree_sha。
+        // W4：Scheme-Items 超长时截断为合同号；sidecar 延后到 git commit 成功后写入，
+        // 既保持 merged_tree_sha === verified_tree_sha，也避免提交失败遗留陈旧 sidecar。
         const schemeItemsMeta = resolveSchemeItemsTrailerValue(
           contract.contract_id,
           contract.supervisor_metadata?.scheme_item_ids,
         );
-        if (schemeItemsMeta.truncated) {
-          writeSchemeItemIdsSidecar(
-            repoRoot,
-            contract.contract_id,
-            schemeItemsMeta.fullIds,
-          );
-        }
 
         const message = buildMergeCommitMessage(
           contract,
@@ -1555,6 +1583,18 @@ async function mergeInternal(
         const mergedTreeSha =
           treeResult.exitCode === 0 ? treeResult.stdout.trim() : undefined;
 
+        if (schemeItemsMeta.truncated) {
+          try {
+            writeSchemeItemIdsSidecar(
+              repoRoot,
+              contract.contract_id,
+              schemeItemsMeta.fullIds,
+            );
+          } catch {
+            // 提交已落地，sidecar 写入失败不回滚已提交历史
+          }
+        }
+
         if (reservedNonce) {
           nonceStore.commitNonce(reservedNonce);
           reservedNonce = null;
@@ -1564,6 +1604,7 @@ async function mergeInternal(
           commitSha,
           commitMessage: message,
           mergedTreeSha,
+          verifiedTreeSha,
           nothingToMerge: false,
           conflictResolution: null as "USER_FIRST_DISCARD" | null,
         };
@@ -1593,6 +1634,7 @@ async function mergeInternal(
     commitMessage: message,
     conflictResolution,
     mergedTreeSha,
+    verifiedTreeSha,
   } = lockedSection;
 
   // 6. 清理 Worktree 与任务分支
@@ -1671,6 +1713,7 @@ async function mergeInternal(
     conflictResolution,
     nothingToMerge: false,
     ...(mergedTreeSha ? { mergedTreeSha } : {}),
+    ...(verifiedTreeSha ? { verifiedTreeSha } : {}),
     recordsArchive: {
       ok: archive.ok,
       records_dir: archive.records_dir,

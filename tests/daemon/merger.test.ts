@@ -24,6 +24,7 @@ import {
   softwareContractSchema,
 } from "../../src/lib/contract.schema";
 import { git } from "../helpers/git";
+import { useIsolatedEvidenceSignerKeys } from "../helpers/isolated-signer";
 
 /** 主工作区非 `.stagent/` 运行态的改动（`.stagent/` 不参与业务审计） */
 function dirtyOutsideStagent(repo: string): string[] {
@@ -39,6 +40,7 @@ describe("M8 / TASK-D.2 Squash-Merge 与 Git Trailer", () => {
   let store: ContractStore;
   let orchestrator: ContractOrchestrator;
   let containerHost: ReturnType<typeof createMockContainerHost>;
+  let signerKeys: ReturnType<typeof useIsolatedEvidenceSignerKeys>;
 
   const makeContract = (title: string) => {
     const draft = createContractDraft({
@@ -69,6 +71,7 @@ describe("M8 / TASK-D.2 Squash-Merge 与 Git Trailer", () => {
   };
 
   beforeEach(() => {
+    signerKeys = useIsolatedEvidenceSignerKeys("stagent-merge-keys-");
     repo = fs.mkdtempSync(path.join(os.tmpdir(), "stagent-merge-"));
     git(repo, ["init", "-q", "-b", "main"]);
     git(repo, ["config", "user.email", "t@example.com"]);
@@ -88,6 +91,7 @@ describe("M8 / TASK-D.2 Squash-Merge 与 Git Trailer", () => {
   });
 
   afterEach(() => {
+    signerKeys.cleanup();
     safeRmSync(repo);
   });
 
@@ -125,6 +129,8 @@ describe("M8 / TASK-D.2 Squash-Merge 与 Git Trailer", () => {
     });
 
     expect(result.commitSha).toMatch(/^[a-f0-9]{40}$/);
+    expect(result.mergedTreeSha).toMatch(/^[a-f0-9]{40}$/);
+    expect(result.verifiedTreeSha).toBe(result.mergedTreeSha);
     expect(result.contract.lifecycle_state).toBe("MERGED");
     expect(result.worktreeRemoved).toBe(true);
     expect(fs.existsSync(path.join(repo, "src", "b.ts"))).toBe(true);
