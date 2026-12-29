@@ -26,7 +26,7 @@ import {
 } from "../../src/lib/contract.schema";
 import { git } from "../helpers/git";
 import * as worktreeManager from "../../daemon/git/worktree-manager";
-import { getDefaultWitnessNonceStore } from "../../daemon/pipeline/sandbox-witness-nonce";
+import { getDefaultWitnessNonceStore, resetDefaultWitnessNonceStore } from "../../daemon/pipeline/sandbox-witness-nonce";
 import { useIsolatedEvidenceSignerKeys } from "../helpers/isolated-signer";
 
 /** 主工作区非 `.stagent/` 运行态的改动（`.stagent/` 不参与业务审计） */
@@ -904,6 +904,7 @@ describe("M8 / TASK-D.2 Squash-Merge 与 Git Trailer", () => {
         evidence: outcome.evidence,
         reviewer: "tina",
       })).rejects.toMatchObject({ code: "E_MERGE_CLEANUP_FAILED" });
+      resetDefaultWitnessNonceStore({ repoRoot: repo });
       const reserved = getDefaultWitnessNonceStore({ repoRoot: repo }).listReservedForContract(contract.contract_id);
       expect(reserved.length).toBeGreaterThan(0);
       expect(git(repo, ["rev-parse", "HEAD"]).trim()).toBe(outcome.evidence.git_info.base_commit_sha);
