@@ -384,17 +384,34 @@ export async function recoverDaemonState(options: {
         contractId,
       );
       const baseBranch = contract.authorization?.git?.base_branch;
-      const landedCommitSha =
+      let landedCommitSha: string | null = null;
+      if (
         reservedNonces.length > 0 ||
         squashMatchesContract ||
         evidenceIds.length > 0
-          ? await findLandedCommitForContract(
-              repoRoot,
-              baseBranch,
-              contractId,
-              evidenceIds,
-            )
-          : null;
+      ) {
+        try {
+          landedCommitSha = await findLandedCommitForContract(
+            repoRoot,
+            baseBranch,
+            contractId,
+            evidenceIds,
+          );
+        } catch (err) {
+          report.errors.push(
+            `Git history lookup for '${contractId}' failed; leaving AUDITED state and Nonce untouched: ${(err as Error).message}`,
+          );
+          report.records.push({
+            contractId,
+            from: "AUDITED",
+            to: "AUDITED",
+            outcome: "SKIPPED",
+            reasonCode: "MERGE_COMMIT_ALREADY_LANDED",
+            worktreeExisted: false,
+          });
+          continue;
+        }
+      }
 
       const worktreePath = path.join(
         stagentDir,
@@ -469,6 +486,22 @@ export async function recoverDaemonState(options: {
       }
 
       if (reservedNonces.length > 0 || squashMatchesContract) {
+        // A successful history lookup proved no commit landed; discard only
+        // this contract's pre-commit sidecar journal.
+        const pendingSidecar = path.join(
+          repoRoot,
+          ".stagent",
+          "recovery",
+          "scheme-items-pending",
+          `${contractId}.json`,
+        );
+        try {
+          if (fs.existsSync(pendingSidecar)) fs.unlinkSync(pendingSidecar);
+        } catch (err) {
+          report.errors.push(
+            `remove uncommitted Scheme-Items journal for '${contractId}' failed: ${(err as Error).message}`,
+          );
+        }
         if (squashMatchesContract && squashMsg) {
           // Only clear main repo merge state when SQUASH_MSG explicitly identifies this contract
           await execGit(["reset", "--merge"], repoRoot);
