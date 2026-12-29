@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   createMockContainerHost,
   runMockSandboxWorker,
@@ -13,6 +13,7 @@ import { ContractStore } from "../../daemon/pipeline/contract-store";
 import { ContractOrchestrator } from "../../daemon/pipeline/orchestrator";
 import {
   E_TARGET_BRANCH_ADVANCED,
+  E_MERGE_TREE_MISMATCH,
   MergeGateError,
   TARGET_ADVANCED_OPTIONS,
   TargetBranchAdvancedError,
@@ -24,6 +25,8 @@ import {
   softwareContractSchema,
 } from "../../src/lib/contract.schema";
 import { git } from "../helpers/git";
+import * as worktreeManager from "../../daemon/git/worktree-manager";
+import { getDefaultWitnessNonceStore } from "../../daemon/pipeline/sandbox-witness-nonce";
 import { useIsolatedEvidenceSignerKeys } from "../helpers/isolated-signer";
 
 /** 主工作区非 `.stagent/` 运行态的改动（`.stagent/` 不参与业务审计） */
@@ -844,4 +847,69 @@ describe("M8 / TASK-D.2 Squash-Merge 与 Git Trailer", () => {
     // 锁已完全释放：主分支可进行后续正常操作
     expect(dirtyOutsideStagent(repo)).toEqual([]);
   });
+
+  it("W4 rejects a candidate/staged Tree mismatch and verifies reset cleanup", async () => {
+    const contract = makeContract("W4 candidate tree mismatch");
+    store.save(contract);
+    await orchestrator.approve(contract.contract_id, "tina");
+    await runMockSandboxWorker(orchestrator, contract.contract_id, containerHost);
+    const worktree = path.join(repo, ".stagent", "worktrees", `task-${contract.contract_id}`);
+    fs.mkdirSync(path.join(worktree, "src"), { recursive: true });
+    fs.writeFileSync(path.join(worktree, "src", "tree-mismatch.ts"), "export const mismatch = true;\\n");
+    const outcome = await orchestrator.execute(contract.contract_id);
+    const originalExecGit = worktreeManager.execGit;
+    const spy = vi.spyOn(worktreeManager, "execGit").mockImplementation(async (args, cwd, options) => {
+      if (args[0] === "write-tree") {
+        return { stdout: "f".repeat(40), stderr: "", exitCode: 0 };
+      }
+      return originalExecGit(args, cwd, options);
+    });
+    try {
+      await expect(squashMerge({
+        repoRoot: repo,
+        contractId: contract.contract_id,
+        evidence: outcome.evidence,
+        reviewer: "tina",
+      })).rejects.toMatchObject({ code: E_MERGE_TREE_MISMATCH });
+      expect(git(repo, ["status", "--porcelain", "-uall"])).toBe("");
+      expect(git(repo, ["rev-parse", "HEAD"]).trim()).toBe(outcome.evidence.git_info.base_commit_sha);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("W4 preserves the reserved Nonce when Tree mismatch cleanup via reset --merge fails", async () => {
+    const contract = makeContract("W4 reset failure preserves Nonce");
+    store.save(contract);
+    await orchestrator.approve(contract.contract_id, "tina");
+    await runMockSandboxWorker(orchestrator, contract.contract_id, containerHost);
+    const worktree = path.join(repo, ".stagent", "worktrees", `task-${contract.contract_id}`);
+    fs.mkdirSync(path.join(worktree, "src"), { recursive: true });
+    fs.writeFileSync(path.join(worktree, "src", "reset-failure.ts"), "export const pending = true;\\n");
+    const outcome = await orchestrator.execute(contract.contract_id);
+    const originalExecGit = worktreeManager.execGit;
+    const spy = vi.spyOn(worktreeManager, "execGit").mockImplementation(async (args, cwd, options) => {
+      if (args[0] === "write-tree") {
+        return { stdout: "f".repeat(40), stderr: "", exitCode: 0 };
+      }
+      if (args[0] === "reset" && args[1] === "--merge") {
+        return { stdout: "", stderr: "injected reset failure", exitCode: 1 };
+      }
+      return originalExecGit(args, cwd, options);
+    });
+    try {
+      await expect(squashMerge({
+        repoRoot: repo,
+        contractId: contract.contract_id,
+        evidence: outcome.evidence,
+        reviewer: "tina",
+      })).rejects.toMatchObject({ code: "E_MERGE_CLEANUP_FAILED" });
+      const reserved = getDefaultWitnessNonceStore({ repoRoot: repo }).listReservedForContract(contract.contract_id);
+      expect(reserved.length).toBeGreaterThan(0);
+      expect(git(repo, ["rev-parse", "HEAD"]).trim()).toBe(outcome.evidence.git_info.base_commit_sha);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
 });
