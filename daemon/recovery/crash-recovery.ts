@@ -120,11 +120,17 @@ async function findLandedCommitForContract(
       ],
       repoRoot,
     );
-    if (res.exitCode === 0) {
-      const sha = res.stdout.trim();
-      if (/^[a-f0-9]{40}$/i.test(sha)) {
-        return sha;
+    if (res.exitCode !== 0) {
+      throw new Error(
+        `E_GIT_HISTORY_QUERY_FAILED (exit=${res.exitCode}): ${res.stderr || res.stdout}`,
+      );
+    }
+    const sha = res.stdout.trim();
+    if (sha) {
+      if (!/^[a-f0-9]{40}$/i.test(sha)) {
+        throw new Error(`E_GIT_HISTORY_QUERY_INVALID: ${sha}`);
       }
+      return sha;
     }
   }
   return null;
