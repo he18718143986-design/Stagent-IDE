@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -306,4 +306,165 @@ describe("W4 merge integrity, two-phase nonce, recovery, and strict blocked prev
     expect(noWtRes.url).toBe("");
     expect(noWtRes.message).toContain("E_PREVIEW_CONTAINER_BLOCKED");
   });
+
+  it("findMergedCommitByEvidenceId fails closed when Git history lookup fails", async () => {
+    await expect(
+      findMergedCommitByEvidenceId(repo, "evi_invalid_ref_001", "missing-branch"),
+    ).rejects.toThrow("E_GIT_HISTORY_QUERY_FAILED");
+  });
+
+  it("crash recovery completes a durable pending Scheme-Items sidecar before MERGED", async () => {
+    const id = "c-w4-sidecar-recovery";
+    const eviId = "evi_w4_sidecar_recovery_1";
+    const ids = ["scheme-item-a", "scheme-item-b"];
+    fs.mkdirSync(path.join(stagentDir, "contracts"), { recursive: true });
+    fs.mkdirSync(path.join(stagentDir, "evidence"), { recursive: true });
+    fs.mkdirSync(path.join(stagentDir, "recovery", "scheme-items-pending"), { recursive: true });
+    fs.writeFileSync(
+      path.join(stagentDir, "contracts", `${id}.json`),
+      JSON.stringify({
+        contract_id: id,
+        schema_version: "1.1.3",
+        lifecycle_state: "AUDITED",
+        approval: { status: "APPROVED" },
+        authorization: { git: { base_branch: "main", task_branch: `task/${id}` } },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(stagentDir, "evidence", `${id}-${eviId}.json`),
+      JSON.stringify({ evidence_id: eviId, contract_id: id }),
+    );
+    fs.writeFileSync(
+      path.join(stagentDir, "recovery", "scheme-items-pending", `${id}.json`),
+      JSON.stringify({ contract_id: id, evidence_id: eviId, scheme_item_ids: ids }),
+    );
+    fs.writeFileSync(path.join(repo, "landed-sidecar.ts"), "export const landed = true;\n");
+    git(repo, ["add", "landed-sidecar.ts"]);
+    git(repo, ["commit", "-q", "-m", `feat: landed sidecar\n\nStagent-Contract-ID: ${id}\nStagent-Evidence-ID: ${eviId}`]);
+
+    const report = await recoverDaemonState({ repoRoot: repo });
+    expect(report.records.find((record) => record.contractId === id)?.to).toBe("MERGED");
+    const sidecar = JSON.parse(
+      fs.readFileSync(path.join(stagentDir, "records", id, "scheme-items.json"), "utf8"),
+    ) as { contract_id: string; evidence_id: string; scheme_item_ids: string[] };
+    expect(sidecar.contract_id).toBe(id);
+    expect(sidecar.evidence_id).toBe(eviId);
+    expect(sidecar.scheme_item_ids).toEqual(ids);
+    expect(fs.existsSync(path.join(stagentDir, "recovery", "scheme-items-pending", `${id}.json`))).toBe(false);
+
+    const second = await recoverDaemonState({ repoRoot: repo });
+    expect(second.records).toHaveLength(0);
+  });
+
+
+  it("crash recovery keeps AUDITED and the reserved Nonce when Nonce commit fails", async () => {
+    const id = "c-w4-nonce-commit-failure";
+    const eviId = "evi_w4_nonce_commit_failure";
+    fs.mkdirSync(path.join(stagentDir, "contracts"), { recursive: true });
+    fs.mkdirSync(path.join(stagentDir, "evidence"), { recursive: true });
+    fs.writeFileSync(path.join(stagentDir, "contracts", `${id}.json`), JSON.stringify({
+      contract_id: id,
+      schema_version: "1.1.3",
+      lifecycle_state: "AUDITED",
+      approval: { status: "APPROVED" },
+      authorization: { git: { base_branch: "main", task_branch: `task/${id}` } },
+    }));
+    fs.writeFileSync(path.join(stagentDir, "evidence", `${id}-${eviId}.json`), JSON.stringify({
+      evidence_id: eviId,
+      contract_id: id,
+    }));
+    const info = await createTaskWorktree({ repoRoot: repo, contractId: id });
+    const nonceStore = new WitnessNonceStore({
+      repoRoot: repo,
+      storageDir: path.join(stagentDir, "security", "nonces"),
+    });
+    const issued = nonceStore.generateNonce({
+      contract_id: id,
+      contract_revision: 1,
+      session_id: "sess-nonce-failure",
+      worktree_root: info.worktreePath,
+    });
+    const reserved = nonceStore.reserveNonce({
+      nonce: issued.nonce,
+      contract_id: id,
+      contract_revision: 1,
+      session_id: "sess-nonce-failure",
+      worktree_root: info.worktreePath,
+    });
+    fs.writeFileSync(path.join(repo, "nonce-failure.ts"), "export const landed = true;\n");
+    git(repo, ["add", "nonce-failure.ts"]);
+    git(repo, ["commit", "-q", "-m", `feat: landed\n\nStagent-Contract-ID: ${id}\nStagent-Evidence-ID: ${eviId}`]);
+
+    const commitSpy = vi.spyOn(WitnessNonceStore.prototype, "commitNonce")
+      .mockImplementation(() => { throw new Error("injected Nonce commit failure"); });
+    try {
+      const report = await recoverDaemonState({ repoRoot: repo });
+      expect(report.records.find((record) => record.contractId === id)?.outcome).toBe("SKIPPED");
+      const saved = JSON.parse(fs.readFileSync(path.join(stagentDir, "contracts", `${id}.json`), "utf8")) as { lifecycle_state: string };
+      expect(saved.lifecycle_state).toBe("AUDITED");
+      expect(nonceStore.peek(issued.nonce)?.reserved?.reservation_id).toBe(reserved.reservation_id);
+      expect(nonceStore.peek(issued.nonce)?.consumed).not.toBe(true);
+    } finally {
+      commitSpy.mockRestore();
+    }
+  });
+
+  it("crash recovery keeps AUDITED and the reserved Nonce when pending sidecar persistence fails", async () => {
+    const id = "c-w4-sidecar-write-failure";
+    const eviId = "evi_w4_sidecar_write_failure";
+    const pendingDir = path.join(stagentDir, "recovery", "scheme-items-pending");
+    fs.mkdirSync(path.join(stagentDir, "contracts"), { recursive: true });
+    fs.mkdirSync(path.join(stagentDir, "evidence"), { recursive: true });
+    fs.mkdirSync(pendingDir, { recursive: true });
+    fs.writeFileSync(path.join(stagentDir, "contracts", `${id}.json`), JSON.stringify({
+      contract_id: id,
+      schema_version: "1.1.3",
+      lifecycle_state: "AUDITED",
+      approval: { status: "APPROVED" },
+      authorization: { git: { base_branch: "main", task_branch: `task/${id}` } },
+    }));
+    fs.writeFileSync(path.join(stagentDir, "evidence", `${id}-${eviId}.json`), JSON.stringify({
+      evidence_id: eviId,
+      contract_id: id,
+    }));
+    fs.writeFileSync(path.join(pendingDir, `${id}.json`), JSON.stringify({
+      contract_id: id,
+      evidence_id: eviId,
+      scheme_item_ids: ["scheme-item-a", "scheme-item-b"],
+    }));
+    // A regular file at the records/<contract> path deterministically prevents
+    // mkdir/write of the recovered sidecar without relying on OS permissions.
+    fs.mkdirSync(path.join(stagentDir, "records"), { recursive: true });
+    fs.writeFileSync(path.join(stagentDir, "records", id), "not a directory");
+    const info = await createTaskWorktree({ repoRoot: repo, contractId: id });
+    const nonceStore = new WitnessNonceStore({
+      repoRoot: repo,
+      storageDir: path.join(stagentDir, "security", "nonces"),
+    });
+    const issued = nonceStore.generateNonce({
+      contract_id: id,
+      contract_revision: 1,
+      session_id: "sess-sidecar-failure",
+      worktree_root: info.worktreePath,
+    });
+    const reserved = nonceStore.reserveNonce({
+      nonce: issued.nonce,
+      contract_id: id,
+      contract_revision: 1,
+      session_id: "sess-sidecar-failure",
+      worktree_root: info.worktreePath,
+    });
+    fs.writeFileSync(path.join(repo, "sidecar-failure.ts"), "export const landed = true;\n");
+    git(repo, ["add", "sidecar-failure.ts"]);
+    git(repo, ["commit", "-q", "-m", `feat: landed\n\nStagent-Contract-ID: ${id}\nStagent-Evidence-ID: ${eviId}`]);
+
+    const report = await recoverDaemonState({ repoRoot: repo });
+    expect(report.records.find((record) => record.contractId === id)?.outcome).toBe("SKIPPED");
+    const saved = JSON.parse(fs.readFileSync(path.join(stagentDir, "contracts", `${id}.json`), "utf8")) as { lifecycle_state: string };
+    expect(saved.lifecycle_state).toBe("AUDITED");
+    expect(fs.existsSync(path.join(pendingDir, `${id}.json`))).toBe(true);
+    expect(nonceStore.peek(issued.nonce)?.reserved?.reservation_id).toBe(reserved.reservation_id);
+    expect(nonceStore.peek(issued.nonce)?.consumed).not.toBe(true);
+  });
+
 });

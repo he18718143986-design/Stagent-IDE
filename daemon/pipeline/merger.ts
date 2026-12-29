@@ -991,6 +991,41 @@ export function ensureChangelogSchemeItemIds(
  * W4：将超长 scheme_item_ids 原子写入 `.stagent/records/<contractId>/scheme-items.json` sidecar，
  * 不再修改合并树内的 `docs/system/changelog.md`，以保持 `merged_tree_sha === verified_tree_sha`。
  */
+const SCHEME_ITEMS_PENDING_ROOT = ".stagent/recovery/scheme-items-pending";
+
+function schemeItemsPendingPath(repoRoot: string, contractId: string): string {
+  return path.join(repoRoot, SCHEME_ITEMS_PENDING_ROOT, `${contractId}.json`);
+}
+
+function writeSchemeItemsPending(
+  repoRoot: string,
+  contractId: string,
+  evidenceId: string,
+  schemeItemIds: readonly string[],
+): string {
+  const file = schemeItemsPendingPath(repoRoot, contractId);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({
+      contract_id: contractId,
+      evidence_id: evidenceId,
+      scheme_item_ids: [...schemeItemIds],
+      recorded_at: new Date().toISOString(),
+    }, null, 2), { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* best effort */ }
+    throw err;
+  }
+  return file;
+}
+
+function removeSchemeItemsPending(repoRoot: string, contractId: string): void {
+  const file = schemeItemsPendingPath(repoRoot, contractId);
+  if (fs.existsSync(file)) fs.unlinkSync(file);
+}
+
 export function writeSchemeItemIdsSidecar(
   repoRoot: string,
   contractId: string,
@@ -1047,9 +1082,21 @@ export async function findMergedCommitByEvidenceId(
     "--format=%H",
   ];
   const res = await execGit(args, repoRoot);
-  if (res.exitCode !== 0) return null;
+  if (res.exitCode !== 0) {
+    throw new MergeGateError(
+      "E_GIT_HISTORY_QUERY_FAILED",
+      `无法查询分支历史（git log exit=${res.exitCode}）：${res.stderr || res.stdout}`,
+    );
+  }
   const sha = res.stdout.trim();
-  return /^[a-f0-9]{40}$/i.test(sha) ? sha : null;
+  if (!sha) return null;
+  if (!/^[a-f0-9]{40}$/i.test(sha)) {
+    throw new MergeGateError(
+      "E_GIT_HISTORY_QUERY_INVALID",
+      `git log 返回了无效提交 SHA：${sha}`,
+    );
+  }
+  return sha;
 }
 
 /** Trailer 行形态：`Key: value`，Key 为字母开头的连字符标识 */
@@ -1463,21 +1510,35 @@ async function mergeInternal(
         if (!reservedNonce) return;
         try {
           nonceStore.releaseNonce(reservedNonce);
-        } catch {
-          // 保留磁盘状态供 crash-recovery 处理
+          reservedNonce = null;
+        } catch (err) {
+          throw new MergeGateError(
+            "E_NONCE_RELEASE_FAILED",
+            `Nonce 释放失败，保留预占状态供 Crash Recovery 对账：${err instanceof Error ? err.message : String(err)}`,
+          );
         }
-        reservedNonce = null;
       };
 
       let committed = false;
+      let preserveReservedNonceForRecovery = false;
+      const resetMergeOrFail = async (failureContext: string) => {
+        const reset = await execGit(["reset", "--merge"], repoRoot);
+        if (reset.exitCode !== 0) {
+          preserveReservedNonceForRecovery = true;
+          throw new MergeGateError(
+            "E_MERGE_CLEANUP_FAILED",
+            `${failureContext}；git reset --merge 清理失败（exit=${reset.exitCode}）：${reset.stderr || reset.stdout}。暂存区状态未确认，Nonce 保持预占，必须由 Crash Recovery 人工/自动对账。`,
+          );
+        }
+        releaseReservedNonce();
+      };
       try {
         // 4. Squash merge（W4 / §0.6.3：禁止静默 -X ours，冲突即 reset --merge 并抛 E_MERGE_CONFLICT_REQUIRES_REVERIFY）
         const merge = await execGit(["merge", "--squash", branch], repoRoot);
         if (merge.exitCode !== 0) {
           // `git merge --squash` 不产生 MERGE_HEAD，`merge --abort` 必然失败，
           // 必须用 `reset --merge` 清掉冲突标记。
-          await execGit(["reset", "--merge"], repoRoot);
-          releaseReservedNonce();
+          await resetMergeOrFail("Squash merge conflict");
           throw new MergeGateError(
             E_MERGE_CONFLICT_REQUIRES_REVERIFY,
             `合并与主分支存在冲突，已停止并清理暂存区；已禁用静默 -X ours 丢弃改动（架构 §0.6.3）。` +
@@ -1501,8 +1562,7 @@ async function mergeInternal(
           };
         }
         if (staged.exitCode > 1) {
-          await execGit(["reset", "--merge"], repoRoot);
-          releaseReservedNonce();
+          await resetMergeOrFail("git diff --cached failed");
           throw new MergeGateError(
             "E_GIT_DIFF_FAILED",
             `git diff --cached failed: ${staged.stderr || staged.stdout}`,
@@ -1517,26 +1577,36 @@ async function mergeInternal(
           ["merge-base", "--is-ancestor", baseCommitSha, candidateCommitSha],
           repoRoot,
         );
-        if (ancestorCheck.exitCode === 0) {
-          const [verifiedTreeRes, stagedTreeRes] = await Promise.all([
-            execGit(["rev-parse", `${candidateCommitSha}^{tree}`], repoRoot),
-            execGit(["write-tree"], repoRoot),
-          ]);
-          const expectedTree =
-            verifiedTreeRes.exitCode === 0 ? verifiedTreeRes.stdout.trim() : "";
-          const stagedTree =
-            stagedTreeRes.exitCode === 0 ? stagedTreeRes.stdout.trim() : "";
-          if (expectedTree) {
-            verifiedTreeSha = expectedTree;
-          }
-          if (expectedTree && stagedTree && expectedTree !== stagedTree) {
-            await execGit(["reset", "--merge"], repoRoot);
-            releaseReservedNonce();
-            throw new MergeGateError(
-              E_MERGE_TREE_MISMATCH,
-              `合并暂存树 ${stagedTree.slice(0, 12)} 与已验证候选树 ${expectedTree.slice(0, 12)} 不一致，已停止合并并清理暂存区`,
-            );
-          }
+        if (ancestorCheck.exitCode !== 0) {
+          await resetMergeOrFail("Candidate ancestry verification failed");
+          throw new MergeGateError(
+            "E_MERGE_ANCESTRY_CHECK_FAILED",
+            `无法证明批准基线是候选提交祖先（git merge-base exit=${ancestorCheck.exitCode}）：${ancestorCheck.stderr || ancestorCheck.stdout}`,
+          );
+        }
+        const [verifiedTreeRes, stagedTreeRes] = await Promise.all([
+          execGit(["rev-parse", `${candidateCommitSha}^{tree}`], repoRoot),
+          execGit(["write-tree"], repoRoot),
+        ]);
+        const expectedTree =
+          verifiedTreeRes.exitCode === 0 ? verifiedTreeRes.stdout.trim() : "";
+        const stagedTree =
+          stagedTreeRes.exitCode === 0 ? stagedTreeRes.stdout.trim() : "";
+        const validTreeSha = (value: string) => /^[a-f0-9]{40}$/i.test(value);
+        if (!validTreeSha(expectedTree) || !validTreeSha(stagedTree)) {
+          await resetMergeOrFail("Candidate/staged tree query failed");
+          throw new MergeGateError(
+            "E_MERGE_TREE_QUERY_FAILED",
+            `无法读取候选 Tree 或暂存 Tree（candidate exit=${verifiedTreeRes.exitCode}, staged exit=${stagedTreeRes.exitCode}）：${verifiedTreeRes.stderr || verifiedTreeRes.stdout}; ${stagedTreeRes.stderr || stagedTreeRes.stdout}`,
+          );
+        }
+        verifiedTreeSha = expectedTree;
+        if (expectedTree !== stagedTree) {
+          await resetMergeOrFail("Verified candidate tree mismatch");
+          throw new MergeGateError(
+            E_MERGE_TREE_MISMATCH,
+            `合并暂存树 ${stagedTree.slice(0, 12)} 与已验证候选树 ${expectedTree.slice(0, 12)} 不一致；已执行并验证 reset --merge 清理`,
+          );
         }
 
         // 5. 生成 Trailer 提交
@@ -1564,10 +1634,28 @@ async function mergeInternal(
         );
         // TASK-D.2b：Trailer 尺寸红线；Scheme-Items 已在上方按规格截断，其余键仍禁止静默截断
         assertTrailerBounds(message);
+        // Persist the complete sidecar payload before commit so a crash after
+        // commit cannot permanently lose IDs omitted from the bounded trailer.
+        if (schemeItemsMeta.truncated) {
+          try {
+            writeSchemeItemsPending(
+              repoRoot,
+              contract.contract_id,
+              snapshot.evidence_id,
+              schemeItemsMeta.fullIds,
+            );
+          } catch (err) {
+            await resetMergeOrFail("Unable to persist Scheme-Items recovery journal");
+            throw new MergeGateError(
+              "E_SCHEME_ITEMS_JOURNAL_FAILED",
+              `无法持久化 Scheme-Items 恢复日志，已取消提交：${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
         const commit = await execGit(["commit", "-m", message], repoRoot);
         if (commit.exitCode !== 0) {
-          await execGit(["reset", "--merge"], repoRoot);
-          releaseReservedNonce();
+          await resetMergeOrFail("git commit failed");
+          if (schemeItemsMeta.truncated) removeSchemeItemsPending(repoRoot, contract.contract_id);
           throw new MergeGateError(
             "E_COMMIT_FAILED",
             `git commit failed: ${commit.stderr || commit.stdout}`,
@@ -1590,8 +1678,15 @@ async function mergeInternal(
               contract.contract_id,
               schemeItemsMeta.fullIds,
             );
-          } catch {
-            // 提交已落地，sidecar 写入失败不回滚已提交历史
+            removeSchemeItemsPending(repoRoot, contract.contract_id);
+          } catch (err) {
+            // Commit is durable. Keep the pending journal and reserved Nonce;
+            // startup recovery must finish the sidecar before publishing MERGED.
+            preserveReservedNonceForRecovery = true;
+            throw new MergeGateError(
+              "E_SCHEME_ITEMS_SIDECAR_PENDING",
+              `Git commit ${commitSha} 已落地，但完整 Scheme-Items sidecar 尚未持久化；恢复日志已保留，Nonce 保持预占：${err instanceof Error ? err.message : String(err)}`,
+            );
           }
         }
 
@@ -1609,7 +1704,7 @@ async function mergeInternal(
           conflictResolution: null as "USER_FIRST_DISCARD" | null,
         };
       } catch (err) {
-        if (!committed) {
+        if (!committed && !preserveReservedNonceForRecovery && reservedNonce) {
           releaseReservedNonce();
         }
         throw err;

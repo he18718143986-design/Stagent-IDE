@@ -120,14 +120,68 @@ async function findLandedCommitForContract(
       ],
       repoRoot,
     );
-    if (res.exitCode === 0) {
-      const sha = res.stdout.trim();
-      if (/^[a-f0-9]{40}$/i.test(sha)) {
-        return sha;
+    if (res.exitCode !== 0) {
+      throw new Error(
+        `E_GIT_HISTORY_QUERY_FAILED (exit=${res.exitCode}): ${res.stderr || res.stdout}`,
+      );
+    }
+    const sha = res.stdout.trim();
+    if (sha) {
+      if (!/^[a-f0-9]{40}$/i.test(sha)) {
+        throw new Error(`E_GIT_HISTORY_QUERY_INVALID: ${sha}`);
       }
+      return sha;
     }
   }
   return null;
+}
+
+function recoverPendingSchemeItemsSidecar(
+  repoRoot: string,
+  contractId: string,
+): { recovered: boolean; pending: boolean } {
+  const pendingPath = path.join(
+    repoRoot,
+    ".stagent",
+    "recovery",
+    "scheme-items-pending",
+    `${contractId}.json`,
+  );
+  if (!fs.existsSync(pendingPath)) return { recovered: false, pending: false };
+
+  const raw = JSON.parse(fs.readFileSync(pendingPath, "utf8")) as {
+    contract_id?: unknown;
+    evidence_id?: unknown;
+    scheme_item_ids?: unknown;
+  };
+  if (
+    raw.contract_id !== contractId ||
+    typeof raw.evidence_id !== "string" ||
+    !raw.evidence_id.trim() ||
+    !Array.isArray(raw.scheme_item_ids) ||
+    !raw.scheme_item_ids.every((id) => typeof id === "string")
+  ) {
+    throw new Error("E_SCHEME_ITEMS_RECOVERY_JOURNAL_INVALID");
+  }
+
+  const recordsDir = path.join(repoRoot, ".stagent", "records", contractId);
+  fs.mkdirSync(recordsDir, { recursive: true });
+  const sidecarPath = path.join(recordsDir, "scheme-items.json");
+  const tmpPath = `${sidecarPath}.tmp-${process.pid}-${Date.now()}`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify({
+      contract_id: contractId,
+      evidence_id: raw.evidence_id,
+      scheme_item_ids: raw.scheme_item_ids,
+      recovered_at: new Date().toISOString(),
+    }, null, 2), { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmpPath, sidecarPath);
+    fs.unlinkSync(pendingPath);
+  } catch (err) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch { /* best effort */ }
+    throw err;
+  }
+  return { recovered: true, pending: false };
 }
 
 async function readGitSquashMsg(
@@ -336,17 +390,34 @@ export async function recoverDaemonState(options: {
         contractId,
       );
       const baseBranch = contract.authorization?.git?.base_branch;
-      const landedCommitSha =
+      let landedCommitSha: string | null = null;
+      if (
         reservedNonces.length > 0 ||
         squashMatchesContract ||
         evidenceIds.length > 0
-          ? await findLandedCommitForContract(
-              repoRoot,
-              baseBranch,
-              contractId,
-              evidenceIds,
-            )
-          : null;
+      ) {
+        try {
+          landedCommitSha = await findLandedCommitForContract(
+            repoRoot,
+            baseBranch,
+            contractId,
+            evidenceIds,
+          );
+        } catch (err) {
+          report.errors.push(
+            `Git history lookup for '${contractId}' failed; leaving AUDITED state and Nonce untouched: ${(err as Error).message}`,
+          );
+          report.records.push({
+            contractId,
+            from: "AUDITED",
+            to: "AUDITED",
+            outcome: "SKIPPED",
+            reasonCode: "MERGE_COMMIT_ALREADY_LANDED",
+            worktreeExisted: false,
+          });
+          continue;
+        }
+      }
 
       const worktreePath = path.join(
         stagentDir,
@@ -361,6 +432,24 @@ export async function recoverDaemonState(options: {
         (registered.size === 0 || registered.has(realWorktreePath));
 
       if (landedCommitSha) {
+        try {
+          recoverPendingSchemeItemsSidecar(repoRoot, contractId);
+        } catch (err) {
+          report.errors.push(
+            `recover Scheme-Items sidecar for '${contractId}' failed: ${(err as Error).message}`,
+          );
+          report.records.push({
+            contractId,
+            from: "AUDITED",
+            to: "AUDITED",
+            outcome: "SKIPPED",
+            reasonCode: "MERGE_COMMIT_ALREADY_LANDED",
+            worktreeExisted,
+            commitSha: landedCommitSha,
+          });
+          continue;
+        }
+        let nonceCommitFailed = false;
         for (const binding of reservedNonces) {
           try {
             nonceStore.commitNonce({
@@ -368,10 +457,25 @@ export async function recoverDaemonState(options: {
               reservation_id: binding.reservation_id,
             });
           } catch (err) {
+            nonceCommitFailed = true;
             report.errors.push(
               `commit reserved nonce for '${contractId}' failed: ${(err as Error).message}`,
             );
           }
+        }
+        // Do not publish MERGED while a reserved Nonce is still uncommitted.
+        // Leave the contract AUDITED so the next recovery pass can retry.
+        if (nonceCommitFailed) {
+          report.records.push({
+            contractId,
+            from: "AUDITED",
+            to: "AUDITED",
+            outcome: "SKIPPED",
+            reasonCode: "MERGE_COMMIT_ALREADY_LANDED",
+            worktreeExisted,
+            commitSha: landedCommitSha,
+          });
+          continue;
         }
         contract.lifecycle_state = "MERGED";
         writeStateFile(file, contract);
@@ -385,6 +489,23 @@ export async function recoverDaemonState(options: {
           commitSha: landedCommitSha,
         });
         continue;
+      }
+
+      // A successful history lookup proved no commit landed; discard only
+      // this contract's pre-commit sidecar journal.
+      const pendingSidecar = path.join(
+        repoRoot,
+        ".stagent",
+        "recovery",
+        "scheme-items-pending",
+        `${contractId}.json`,
+      );
+      try {
+        if (fs.existsSync(pendingSidecar)) fs.unlinkSync(pendingSidecar);
+      } catch (err) {
+        report.errors.push(
+          `remove uncommitted Scheme-Items journal for '${contractId}' failed: ${(err as Error).message}`,
+        );
       }
 
       if (reservedNonces.length > 0 || squashMatchesContract) {
