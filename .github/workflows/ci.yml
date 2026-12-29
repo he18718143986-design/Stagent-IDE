@@ -43,6 +43,27 @@ concurrency:
 # continue-on-error 行。
 
 jobs:
+  dependency-lock-bootstrap:
+    name: Bootstrap npm lockfile (temporary)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Generate npm lockfile from the repository manifest and .npmrc policy
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - name: Validate generated lockfile
+        run: node -e "const p=require('./package-lock.json'); if(p.lockfileVersion < 3 || p.name !== require('./package.json').name) process.exit(1)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: generated-npm-lockfile
+          path: package-lock.json
+          if-no-files-found: error
+          retention-days: 1
+
   changes:
     name: Detect code changes
     runs-on: ubuntu-latest
