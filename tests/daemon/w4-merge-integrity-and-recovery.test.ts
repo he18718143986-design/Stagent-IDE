@@ -306,4 +306,54 @@ describe("W4 merge integrity, two-phase nonce, recovery, and strict blocked prev
     expect(noWtRes.url).toBe("");
     expect(noWtRes.message).toContain("E_PREVIEW_CONTAINER_BLOCKED");
   });
+
+  it("findMergedCommitByEvidenceId fails closed when Git history lookup fails", async () => {
+    await expect(
+      findMergedCommitByEvidenceId(repo, "evi_invalid_ref_001", "missing-branch"),
+    ).rejects.toThrow("E_GIT_HISTORY_QUERY_FAILED");
+  });
+
+  it("crash recovery completes a durable pending Scheme-Items sidecar before MERGED", async () => {
+    const id = "c-w4-sidecar-recovery";
+    const eviId = "evi_w4_sidecar_recovery_1";
+    const ids = ["scheme-item-a", "scheme-item-b"];
+    fs.mkdirSync(path.join(stagentDir, "contracts"), { recursive: true });
+    fs.mkdirSync(path.join(stagentDir, "evidence"), { recursive: true });
+    fs.mkdirSync(path.join(stagentDir, "recovery", "scheme-items-pending"), { recursive: true });
+    fs.writeFileSync(
+      path.join(stagentDir, "contracts", `${id}.json`),
+      JSON.stringify({
+        contract_id: id,
+        schema_version: "1.1.3",
+        lifecycle_state: "AUDITED",
+        approval: { status: "APPROVED" },
+        authorization: { git: { base_branch: "main", task_branch: `task/${id}` } },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(stagentDir, "evidence", `${id}-${eviId}.json`),
+      JSON.stringify({ evidence_id: eviId, contract_id: id }),
+    );
+    fs.writeFileSync(
+      path.join(stagentDir, "recovery", "scheme-items-pending", `${id}.json`),
+      JSON.stringify({ contract_id: id, evidence_id: eviId, scheme_item_ids: ids }),
+    );
+    fs.writeFileSync(path.join(repo, "landed-sidecar.ts"), "export const landed = true;\\n");
+    git(repo, ["add", "landed-sidecar.ts"]);
+    git(repo, ["commit", "-q", "-m", `feat: landed sidecar\\n\\nStagent-Contract-ID: ${id}\\nStagent-Evidence-ID: ${eviId}`]);
+
+    const report = await recoverDaemonState({ repoRoot: repo });
+    expect(report.records.find((record) => record.contractId === id)?.to).toBe("MERGED");
+    const sidecar = JSON.parse(
+      fs.readFileSync(path.join(stagentDir, "records", id, "scheme-items.json"), "utf8"),
+    ) as { contract_id: string; evidence_id: string; scheme_item_ids: string[] };
+    expect(sidecar.contract_id).toBe(id);
+    expect(sidecar.evidence_id).toBe(eviId);
+    expect(sidecar.scheme_item_ids).toEqual(ids);
+    expect(fs.existsSync(path.join(stagentDir, "recovery", "scheme-items-pending", `${id}.json`))).toBe(false);
+
+    const second = await recoverDaemonState({ repoRoot: repo });
+    expect(second.records).toHaveLength(0);
+  });
+
 });
