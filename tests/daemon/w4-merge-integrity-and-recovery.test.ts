@@ -1,20 +1,43 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { safeRmSync } from "../helpers/tmp";
 import { git } from "../helpers/git";
+import { useIsolatedEvidenceSignerKeys } from "../helpers/isolated-signer";
+import {
+  createMockContainerHost,
+  runMockSandboxWorker,
+} from "../helpers/a2-mock-execution";
 import {
   WitnessNonceStore,
   WitnessNonceError,
+  getDefaultWitnessNonceStore,
 } from "../../daemon/pipeline/sandbox-witness-nonce";
 import {
+  E_MERGE_TREE_MISMATCH,
   findMergedCommitByEvidenceId,
+  squashMerge,
   writeSchemeItemIdsSidecar,
 } from "../../daemon/pipeline/merger";
+import {
+  ensureDefaultKeyPair,
+  resetDefaultKeyPairCache,
+} from "../../daemon/pipeline/evidence-signer";
+import { ContractStore } from "../../daemon/pipeline/contract-store";
+import { ContractOrchestrator } from "../../daemon/pipeline/orchestrator";
+import * as worktreeManager from "../../daemon/git/worktree-manager";
+import {
+  createContractDraft,
+  softwareContractSchema,
+} from "../../src/lib/contract.schema";
 import { recoverDaemonState } from "../../daemon/recovery/crash-recovery";
 import { createTaskWorktree } from "../../daemon/git/worktree-manager";
 import { createDaemon } from "../../daemon/server";
+
+const execFileAsync = promisify(execFile);
 
 describe("W4 merge integrity, two-phase nonce, recovery, and strict blocked preview", () => {
   let repo: string;
@@ -305,5 +328,190 @@ describe("W4 merge integrity, two-phase nonce, recovery, and strict blocked prev
     expect(noWtRes.status).toBe("ERROR");
     expect(noWtRes.url).toBe("");
     expect(noWtRes.message).toContain("E_PREVIEW_CONTAINER_BLOCKED");
+  });
+
+  it("ensureDefaultKeyPair concurrent initialization never clobbers keys and cleans up lock file", async () => {
+    const keyDir = fs.mkdtempSync(path.join(os.tmpdir(), "stagent-race-keys-"));
+    const privPath = path.join(keyDir, "evidence-ed25519.pem");
+    const pubPath = path.join(keyDir, "evidence-ed25519.pub.pem");
+    const lockPath = path.join(keyDir, ".evidence-ed25519.init.lock");
+    const tsxBin = path.resolve("node_modules/.bin/tsx");
+    const script =
+      "import { ensureDefaultKeyPair } from './daemon/pipeline/evidence-signer.ts';" +
+      "const pair = ensureDefaultKeyPair();" +
+      "console.log(JSON.stringify({ pub: pair.publicKeyPem.trim() }));";
+    const env = {
+      ...process.env,
+      STAGENT_EVIDENCE_PRIVATE_KEY_PATH: privPath,
+      STAGENT_EVIDENCE_PUBLIC_KEY_PATH: pubPath,
+    };
+
+    try {
+      const results = await Promise.all(
+        Array.from({ length: 4 }, () =>
+          execFileAsync(tsxBin, ["-e", script], { cwd: process.cwd(), env }),
+        ),
+      );
+      const diskPub = fs.readFileSync(pubPath, "utf8").trim();
+      for (const res of results) {
+        const parsed = JSON.parse(res.stdout.trim()) as { pub: string };
+        expect(parsed.pub).toBe(diskPub);
+      }
+      expect(fs.existsSync(lockPath)).toBe(false);
+    } finally {
+      safeRmSync(keyDir);
+    }
+  });
+
+  it("ensureDefaultKeyPair caches keypairs by resolved (privPath, pubPath) without cross-talk", () => {
+    const prevPriv = process.env["STAGENT_EVIDENCE_PRIVATE_KEY_PATH"];
+    const prevPub = process.env["STAGENT_EVIDENCE_PUBLIC_KEY_PATH"];
+    const dirA = fs.mkdtempSync(path.join(os.tmpdir(), "stagent-key-a-"));
+    const dirB = fs.mkdtempSync(path.join(os.tmpdir(), "stagent-key-b-"));
+    try {
+      resetDefaultKeyPairCache();
+      process.env["STAGENT_EVIDENCE_PRIVATE_KEY_PATH"] = path.join(
+        dirA,
+        "evidence-ed25519.pem",
+      );
+      process.env["STAGENT_EVIDENCE_PUBLIC_KEY_PATH"] = path.join(
+        dirA,
+        "evidence-ed25519.pub.pem",
+      );
+      const pairA = ensureDefaultKeyPair();
+
+      // Switch paths without resetting cache
+      process.env["STAGENT_EVIDENCE_PRIVATE_KEY_PATH"] = path.join(
+        dirB,
+        "evidence-ed25519.pem",
+      );
+      process.env["STAGENT_EVIDENCE_PUBLIC_KEY_PATH"] = path.join(
+        dirB,
+        "evidence-ed25519.pub.pem",
+      );
+      const pairB = ensureDefaultKeyPair();
+
+      expect(pairA.publicKeyPem).not.toBe(pairB.publicKeyPem);
+      expect(
+        fs.readFileSync(path.join(dirA, "evidence-ed25519.pub.pem"), "utf8"),
+      ).toBe(pairA.publicKeyPem);
+      expect(
+        fs.readFileSync(path.join(dirB, "evidence-ed25519.pub.pem"), "utf8"),
+      ).toBe(pairB.publicKeyPem);
+    } finally {
+      if (prevPriv === undefined) {
+        delete process.env["STAGENT_EVIDENCE_PRIVATE_KEY_PATH"];
+      } else {
+        process.env["STAGENT_EVIDENCE_PRIVATE_KEY_PATH"] = prevPriv;
+      }
+      if (prevPub === undefined) {
+        delete process.env["STAGENT_EVIDENCE_PUBLIC_KEY_PATH"];
+      } else {
+        process.env["STAGENT_EVIDENCE_PUBLIC_KEY_PATH"] = prevPub;
+      }
+      resetDefaultKeyPairCache();
+      safeRmSync(dirA);
+      safeRmSync(dirB);
+    }
+  });
+
+  it("squashMerge throws E_MERGE_TREE_MISMATCH, cleans staging, and releases reserved Nonce when staged tree diverges", async () => {
+    const signerKeys = useIsolatedEvidenceSignerKeys("stagent-w4-tree-keys-");
+    const realExecGit = worktreeManager.execGit;
+    let spy: ReturnType<typeof vi.spyOn> | null = null;
+    try {
+      fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+      fs.writeFileSync(path.join(repo, "src", "a.ts"), "export const a = 1;\n");
+      git(repo, ["add", "."]);
+      git(repo, ["commit", "-q", "-m", "add src/a.ts"]);
+
+      const store = new ContractStore(repo);
+      const containerHost = createMockContainerHost();
+      const orchestrator = new ContractOrchestrator({
+        repoRoot: repo,
+        containerHost,
+        verificationContainerHost: containerHost,
+      });
+
+      const draft = createContractDraft({
+        title: "tree mismatch guard",
+        description: "verify staged tree SHA matches candidate tree",
+        acceptanceCriteria: ["pass"],
+        writablePaths: ["src/**"],
+        workerSpec: { control_mode: "SANDBOX_ENFORCED" },
+        commands: [
+          {
+            alias: "verify",
+            executable: "node",
+            args: ["-e", "process.exit(0)"],
+            expected_exit_code: 0,
+            timeout_seconds: 30,
+          },
+        ],
+      });
+      const contract = softwareContractSchema.parse({
+        ...draft,
+        creation_mode: "SEALED_SPEC",
+        lifecycle_state: "PENDING_APPROVAL",
+        approval: { status: "PENDING_REVIEW" },
+      });
+      store.save(contract);
+      await orchestrator.approve(contract.contract_id, "tina");
+      await runMockSandboxWorker(
+        orchestrator,
+        contract.contract_id,
+        containerHost,
+      );
+      const wt = path.join(
+        stagentDir,
+        "worktrees",
+        `task-${contract.contract_id}`,
+      );
+      fs.writeFileSync(path.join(wt, "src", "b.ts"), "export const b = 2;\n");
+
+      const outcome = await orchestrator.execute(contract.contract_id);
+      expect(outcome.contract.lifecycle_state).toBe("AUDITED");
+      const headBefore = git(repo, ["rev-parse", "HEAD"]).trim();
+
+      spy = vi
+        .spyOn(worktreeManager, "execGit")
+        .mockImplementation(async (args, cwd) => {
+          if (args[0] === "write-tree") {
+            return {
+              exitCode: 0,
+              stdout: "0".repeat(40) + "\n",
+              stderr: "",
+            };
+          }
+          return realExecGit(args, cwd);
+        });
+
+      await expect(
+        squashMerge({
+          repoRoot: repo,
+          contractId: contract.contract_id,
+          evidence: outcome.evidence,
+          reviewer: "tina",
+        }),
+      ).rejects.toMatchObject({ code: E_MERGE_TREE_MISMATCH });
+
+      spy.mockRestore();
+      spy = null;
+
+      expect(git(repo, ["rev-parse", "HEAD"]).trim()).toBe(headBefore);
+      expect(git(repo, ["status", "--porcelain"]).trim()).toBe("");
+      expect(store.get(contract.contract_id)?.lifecycle_state).toBe("AUDITED");
+
+      const nonce = outcome.evidence.sandbox_witness?.nonce;
+      expect(nonce).toBeTruthy();
+      const nonceState = getDefaultWitnessNonceStore({ repoRoot: repo }).peek(
+        nonce!,
+      );
+      expect(nonceState?.consumed).toBe(false);
+      expect(nonceState?.reserved).toBeUndefined();
+    } finally {
+      spy?.mockRestore();
+      signerKeys.cleanup();
+    }
   });
 });
