@@ -855,7 +855,7 @@ describe("M8 / TASK-D.2 Squash-Merge 与 Git Trailer", () => {
     await runMockSandboxWorker(orchestrator, contract.contract_id, containerHost);
     const worktree = path.join(repo, ".stagent", "worktrees", `task-${contract.contract_id}`);
     fs.mkdirSync(path.join(worktree, "src"), { recursive: true });
-    fs.writeFileSync(path.join(worktree, "src", "tree-mismatch.ts"), "export const mismatch = true;\\n");
+    fs.writeFileSync(path.join(worktree, "src", "tree-mismatch.ts"), "export const mismatch = true;\n");
     const outcome = await orchestrator.execute(contract.contract_id);
     const originalExecGit = worktreeManager.execGit;
     const spy = vi.spyOn(worktreeManager, "execGit").mockImplementation(async (args, cwd, options) => {
@@ -885,7 +885,7 @@ describe("M8 / TASK-D.2 Squash-Merge 与 Git Trailer", () => {
     await runMockSandboxWorker(orchestrator, contract.contract_id, containerHost);
     const worktree = path.join(repo, ".stagent", "worktrees", `task-${contract.contract_id}`);
     fs.mkdirSync(path.join(worktree, "src"), { recursive: true });
-    fs.writeFileSync(path.join(worktree, "src", "reset-failure.ts"), "export const pending = true;\\n");
+    fs.writeFileSync(path.join(worktree, "src", "reset-failure.ts"), "export const pending = true;\n");
     const outcome = await orchestrator.execute(contract.contract_id);
     const originalExecGit = worktreeManager.execGit;
     const spy = vi.spyOn(worktreeManager, "execGit").mockImplementation(async (args, cwd, options) => {
