@@ -130,6 +130,54 @@ async function findLandedCommitForContract(
   return null;
 }
 
+function recoverPendingSchemeItemsSidecar(
+  repoRoot: string,
+  contractId: string,
+): { recovered: boolean; pending: boolean } {
+  const pendingPath = path.join(
+    repoRoot,
+    ".stagent",
+    "recovery",
+    "scheme-items-pending",
+    `${contractId}.json`,
+  );
+  if (!fs.existsSync(pendingPath)) return { recovered: false, pending: false };
+
+  const raw = JSON.parse(fs.readFileSync(pendingPath, "utf8")) as {
+    contract_id?: unknown;
+    evidence_id?: unknown;
+    scheme_item_ids?: unknown;
+  };
+  if (
+    raw.contract_id !== contractId ||
+    typeof raw.evidence_id !== "string" ||
+    !raw.evidence_id.trim() ||
+    !Array.isArray(raw.scheme_item_ids) ||
+    !raw.scheme_item_ids.every((id) => typeof id === "string")
+  ) {
+    throw new Error("E_SCHEME_ITEMS_RECOVERY_JOURNAL_INVALID");
+  }
+
+  const recordsDir = path.join(repoRoot, ".stagent", "records", contractId);
+  fs.mkdirSync(recordsDir, { recursive: true });
+  const sidecarPath = path.join(recordsDir, "scheme-items.json");
+  const tmpPath = `${sidecarPath}.tmp-${process.pid}-${Date.now()}`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify({
+      contract_id: contractId,
+      evidence_id: raw.evidence_id,
+      scheme_item_ids: raw.scheme_item_ids,
+      recovered_at: new Date().toISOString(),
+    }, null, 2), { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmpPath, sidecarPath);
+    fs.unlinkSync(pendingPath);
+  } catch (err) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch { /* best effort */ }
+    throw err;
+  }
+  return { recovered: true, pending: false };
+}
+
 async function readGitSquashMsg(
   repoRoot: string,
 ): Promise<{ path: string; content: string } | null> {
@@ -361,6 +409,23 @@ export async function recoverDaemonState(options: {
         (registered.size === 0 || registered.has(realWorktreePath));
 
       if (landedCommitSha) {
+        try {
+          recoverPendingSchemeItemsSidecar(repoRoot, contractId);
+        } catch (err) {
+          report.errors.push(
+            `recover Scheme-Items sidecar for '${contractId}' failed: ${(err as Error).message}`,
+          );
+          report.records.push({
+            contractId,
+            from: "AUDITED",
+            to: "AUDITED",
+            outcome: "SKIPPED",
+            reasonCode: "MERGE_COMMIT_ALREADY_LANDED",
+            worktreeExisted,
+            commitSha: landedCommitSha,
+          });
+          continue;
+        }
         let nonceCommitFailed = false;
         for (const binding of reservedNonces) {
           try {
