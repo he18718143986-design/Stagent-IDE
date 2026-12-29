@@ -219,10 +219,18 @@ function readValidKeyPair(
   }
   try {
     assertPrivateKeySecurity(privPath);
-    return {
-      privateKeyPem: fs.readFileSync(privPath, "utf8"),
-      publicKeyPem: fs.readFileSync(pubPath, "utf8"),
-    };
+    const privateKeyPem = fs.readFileSync(privPath, "utf8");
+    const publicKeyPem = fs.readFileSync(pubPath, "utf8");
+    const derivedPublicDer = crypto
+      .createPublicKey(crypto.createPrivateKey(privateKeyPem))
+      .export({ type: "spki", format: "der" });
+    const storedPublicDer = crypto
+      .createPublicKey(publicKeyPem)
+      .export({ type: "spki", format: "der" });
+    if (!Buffer.from(derivedPublicDer).equals(Buffer.from(storedPublicDer))) {
+      throw new Error("E_SIGNER_KEYPAIR_MISMATCH");
+    }
+    return { privateKeyPem, publicKeyPem };
   } catch {
     return null;
   }
@@ -311,15 +319,9 @@ export function ensureDefaultKeyPair(): {
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         if (code !== "EEXIST") throw err;
-        try {
-          const stat = fs.statSync(lockPath);
-          if (Date.now() - stat.mtimeMs > 10_000) {
-            fs.unlinkSync(lockPath);
-            continue;
-          }
-        } catch {
-          // lock was released
-        }
+        // Never steal a lock based only on mtime: a slow but live initializer
+        // must not be displaced. Stale locks fail closed and require explicit
+        // operator recovery after confirming the owner process is gone.
         const peerPair = readValidKeyPair(privPath, pubPath);
         if (peerPair) {
           memoryCachedKeyPairs.set(cacheKey, peerPair);
@@ -328,6 +330,20 @@ export function ensureDefaultKeyPair(): {
         sleepSync(20);
       }
     }
+
+    if (lockFd === null) {
+      const peerPair = readValidKeyPair(privPath, pubPath);
+      if (peerPair) {
+        memoryCachedKeyPairs.set(cacheKey, peerPair);
+        return peerPair;
+      }
+      throw new Error(
+        "E_SIGNER_LOCK_TIMEOUT: unable to acquire evidence key initialization lock; refusing unlocked key generation",
+      );
+    }
+
+    // Record owner metadata only after exclusive creation.
+    fs.writeFileSync(lockFd, JSON.stringify({ pid: process.pid, created_at: new Date().toISOString() }));
 
     // 持锁后二次确认：若其他进程已完成初始化则直接复用，绝不覆盖
     const afterLock = readValidKeyPair(privPath, pubPath);
@@ -345,29 +361,31 @@ export function ensureDefaultKeyPair(): {
     };
     memoryCachedKeyPairs.set(cacheKey, initialized);
     return initialized;
-  } catch {
-    // 降级：若并发竞争方已完成落盘则复用磁盘结果，否则使用内存有效密钥对
+  } catch (err) {
     const fallback = readValidKeyPair(privPath, pubPath);
     if (fallback) {
       memoryCachedKeyPairs.set(cacheKey, fallback);
       return fallback;
     }
-    const keyPair = generateEvidenceKeyPair();
-    const ephemeral = {
-      privateKeyPem: keyPair.privateKeyPem,
-      publicKeyPem: keyPair.publicKeyPem,
-    };
-    memoryCachedKeyPairs.set(cacheKey, ephemeral);
-    return ephemeral;
+    throw new Error(
+      `E_SIGNER_INIT_FAILED: refusing ephemeral or unlocked signing key: ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
+    );
   } finally {
     if (lockFd !== null) {
       try {
-        fs.closeSync(lockFd);
+        // Unlink only the lock inode created by this process. Do not remove a
+        // replacement lock installed by another process.
+        const held = fs.fstatSync(lockFd);
+        const current = fs.statSync(lockPath);
+        if (held.dev === current.dev && held.ino === current.ino) {
+          fs.unlinkSync(lockPath);
+        }
       } catch {
-        // ignore
+        // Preserve the lock on uncertainty; recovery must be explicit.
       }
       try {
-        if (fs.existsSync(lockPath)) fs.unlinkSync(lockPath);
+        fs.closeSync(lockFd);
       } catch {
         // ignore
       }
