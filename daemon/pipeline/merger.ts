@@ -991,6 +991,41 @@ export function ensureChangelogSchemeItemIds(
  * W4：将超长 scheme_item_ids 原子写入 `.stagent/records/<contractId>/scheme-items.json` sidecar，
  * 不再修改合并树内的 `docs/system/changelog.md`，以保持 `merged_tree_sha === verified_tree_sha`。
  */
+const SCHEME_ITEMS_PENDING_ROOT = ".stagent/recovery/scheme-items-pending";
+
+function schemeItemsPendingPath(repoRoot: string, contractId: string): string {
+  return path.join(repoRoot, SCHEME_ITEMS_PENDING_ROOT, `${contractId}.json`);
+}
+
+function writeSchemeItemsPending(
+  repoRoot: string,
+  contractId: string,
+  evidenceId: string,
+  schemeItemIds: readonly string[],
+): string {
+  const file = schemeItemsPendingPath(repoRoot, contractId);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({
+      contract_id: contractId,
+      evidence_id: evidenceId,
+      scheme_item_ids: [...schemeItemIds],
+      recorded_at: new Date().toISOString(),
+    }, null, 2), { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* best effort */ }
+    throw err;
+  }
+  return file;
+}
+
+function removeSchemeItemsPending(repoRoot: string, contractId: string): void {
+  const file = schemeItemsPendingPath(repoRoot, contractId);
+  if (fs.existsSync(file)) fs.unlinkSync(file);
+}
+
 export function writeSchemeItemIdsSidecar(
   repoRoot: string,
   contractId: string,
@@ -1599,9 +1634,28 @@ async function mergeInternal(
         );
         // TASK-D.2b：Trailer 尺寸红线；Scheme-Items 已在上方按规格截断，其余键仍禁止静默截断
         assertTrailerBounds(message);
+        // Persist the complete sidecar payload before commit so a crash after
+        // commit cannot permanently lose IDs omitted from the bounded trailer.
+        if (schemeItemsMeta.truncated) {
+          try {
+            writeSchemeItemsPending(
+              repoRoot,
+              contract.contract_id,
+              snapshot.evidence_id,
+              schemeItemsMeta.fullIds,
+            );
+          } catch (err) {
+            await resetMergeOrFail("Unable to persist Scheme-Items recovery journal");
+            throw new MergeGateError(
+              "E_SCHEME_ITEMS_JOURNAL_FAILED",
+              `无法持久化 Scheme-Items 恢复日志，已取消提交：${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
         const commit = await execGit(["commit", "-m", message], repoRoot);
         if (commit.exitCode !== 0) {
           await resetMergeOrFail("git commit failed");
+          if (schemeItemsMeta.truncated) removeSchemeItemsPending(repoRoot, contract.contract_id);
           throw new MergeGateError(
             "E_COMMIT_FAILED",
             `git commit failed: ${commit.stderr || commit.stdout}`,
@@ -1624,8 +1678,15 @@ async function mergeInternal(
               contract.contract_id,
               schemeItemsMeta.fullIds,
             );
-          } catch {
-            // 提交已落地，sidecar 写入失败不回滚已提交历史
+            removeSchemeItemsPending(repoRoot, contract.contract_id);
+          } catch (err) {
+            // Commit is durable. Keep the pending journal and reserved Nonce;
+            // startup recovery must finish the sidecar before publishing MERGED.
+            preserveReservedNonceForRecovery = true;
+            throw new MergeGateError(
+              "E_SCHEME_ITEMS_SIDECAR_PENDING",
+              `Git commit ${commitSha} 已落地，但完整 Scheme-Items sidecar 尚未持久化；恢复日志已保留，Nonce 保持预占：${err instanceof Error ? err.message : String(err)}`,
+            );
           }
         }
 
