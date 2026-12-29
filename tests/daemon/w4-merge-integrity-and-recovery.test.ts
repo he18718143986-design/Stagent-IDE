@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -156,6 +156,13 @@ describe("W4 merge integrity, two-phase nonce, recovery, and strict blocked prev
     expect(
       await findMergedCommitByEvidenceId(repo, "evi_missing_999", "main"),
     ).toBeNull();
+    await expect(
+      findMergedCommitByEvidenceId(
+        repo,
+        "evi_missing_999",
+        "branch-that-does-not-exist",
+      ),
+    ).rejects.toThrow("E_GIT_HISTORY_QUERY_FAILED");
   });
 
   it("crash-recovery releases stale reserved Nonce for interrupted AUDITED merge without deleting worktree", async () => {
@@ -263,6 +270,36 @@ describe("W4 merge integrity, two-phase nonce, recovery, and strict blocked prev
     ]);
     const landedSha = git(repo, ["rev-parse", "HEAD"]).trim();
 
+    const nonceDir = path.join(stagentDir, "security", "nonces");
+    const originalRename = fs.renameSync;
+    const renameSpy = vi.spyOn(fs, "renameSync").mockImplementation((oldPath, newPath) => {
+      if (
+        path.resolve(String(newPath)).startsWith(
+          path.resolve(nonceDir) + path.sep,
+        )
+      ) {
+        throw new Error("injected Nonce persistence failure");
+      }
+      return originalRename(oldPath, newPath);
+    });
+    const blockedReport = await recoverDaemonState({ repoRoot: repo });
+    renameSpy.mockRestore();
+    expect(
+      blockedReport.records.find((r) => r.contractId === id)?.outcome,
+    ).toBe("RECONCILE_BLOCKED_NONCE_COMMIT");
+    expect(
+      blockedReport.errors.some((error) =>
+        error.includes("injected Nonce persistence failure"),
+      ),
+    ).toBe(true);
+    const stillAudited = JSON.parse(
+      fs.readFileSync(
+        path.join(stagentDir, "contracts", `${id}.json`),
+        "utf8",
+      ),
+    ) as { lifecycle_state: string };
+    expect(stillAudited.lifecycle_state).toBe("AUDITED");
+
     const report = await recoverDaemonState({ repoRoot: repo });
     const rec = report.records.find((r) => r.contractId === id);
     expect(rec?.outcome).toBe("RECONCILED_MERGED");
@@ -305,5 +342,44 @@ describe("W4 merge integrity, two-phase nonce, recovery, and strict blocked prev
     expect(noWtRes.status).toBe("ERROR");
     expect(noWtRes.url).toBe("");
     expect(noWtRes.message).toContain("E_PREVIEW_CONTAINER_BLOCKED");
+
+    await expect(
+      daemon.startRealPlaytest({
+        contractId: "c-w4-root-dir",
+        rootDir: repo,
+      }),
+    ).rejects.toThrow("E_PREVIEW_CONTAINER_BLOCKED");
+
+    const appPreviews = (
+      daemon as unknown as {
+        appPreviews: Map<
+          string,
+          {
+            pid: number;
+            port: number;
+            url: string;
+            worktreeDir: string;
+            script: "dev";
+            stderr: () => string;
+            _stopContainer: () => Promise<void>;
+          }
+        >;
+      }
+    ).appPreviews;
+    appPreviews.set("c-w4-cleanup-retry", {
+      pid: 1,
+      port: 4882,
+      url: "http://127.0.0.1:4882",
+      worktreeDir: repo,
+      script: "dev",
+      stderr: () => "",
+      _stopContainer: async () => {
+        throw new Error("injected container stop failure");
+      },
+    });
+    await expect(
+      daemon.stopRealPlaytest("c-w4-cleanup-retry"),
+    ).rejects.toThrow("E_PREVIEW_CLEANUP_FAILED");
+    expect(appPreviews.has("c-w4-cleanup-retry")).toBe(true);
   });
 });

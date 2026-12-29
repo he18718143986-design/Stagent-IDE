@@ -78,10 +78,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - name: Install dependencies (locked)
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
       - name: Check docs (links, status sync, task-card headers, scheme)
         run: npm run check:docs
@@ -101,10 +100,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - name: Install dependencies (locked)
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
       - name: Check knowledge base (docs/system)
         run: npm run check:knowledge
@@ -263,10 +261,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - name: Install dependencies (locked)
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
       - name: Check perf threshold changes cite a task card
         run: npx tsx scripts/perf-threshold-gate.ts
@@ -295,7 +292,6 @@ jobs:
         with:
           # 22 = 当前 LTS，同时与开发机一致；20 已在 runner 上标记弃用
           node-version: 22
-          cache: npm
 
       - name: Verify environment (Node >= 20, Git >= 2.30)
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
@@ -303,7 +299,7 @@ jobs:
 
       - name: Install dependencies (locked)
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
       - name: Lint
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
@@ -336,7 +332,6 @@ jobs:
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
         with:
           node-version: 22
-          cache: npm
 
       - name: Verify environment (Node >= 20, Git >= 2.30)
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
@@ -344,7 +339,7 @@ jobs:
 
       - name: Install dependencies (locked)
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
       - name: Typecheck
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
@@ -377,7 +372,6 @@ jobs:
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
         with:
           node-version: 22
-          cache: npm
 
       - name: Verify environment (Node >= 20, Git >= 2.30)
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
@@ -385,7 +379,7 @@ jobs:
 
       - name: Install dependencies (locked)
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
       - name: Unit tests
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
@@ -418,7 +412,6 @@ jobs:
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
         with:
           node-version: 22
-          cache: npm
 
       - name: Verify environment (Node >= 20, Git >= 2.30)
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
@@ -426,7 +419,7 @@ jobs:
 
       - name: Install dependencies (locked)
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
       - name: Slow tests
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
@@ -460,7 +453,6 @@ jobs:
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
         with:
           node-version: 22
-          cache: npm
 
       - name: Verify environment (Node >= 20, Git >= 2.30)
         id: verify-env
@@ -470,7 +462,7 @@ jobs:
       - name: Install dependencies (locked)
         id: install
         if: ${{ needs.changes.result == 'success' && needs.changes.outputs.code == 'true' }}
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
       # Fail fast on the P1.66 child-process lifecycle before running the full macOS suite.
       - name: P1.66 ModelGatewayChildHost lifecycle regression

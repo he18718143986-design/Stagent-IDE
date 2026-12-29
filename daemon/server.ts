@@ -1290,22 +1290,33 @@ export class StagentDaemon {
     // TASK-P1.67：先回收网关子进程（SIGTERM→超时 SIGKILL），再关 HTTP。
     await this.stopModelGatewayChild();
 
-    // TASK-L.5 / S.6b：回收应用预览进程组 + 真机预览服务
+    // Failed preview handles remain registered; keep the daemon alive for retry.
+    const previewCleanupErrors: string[] = [];
     for (const [id, app] of [...this.appPreviews.entries()]) {
       try {
         await stopAppPreview(app);
-      } catch {
-        // 停机路径尽最大努力
+        this.appPreviews.delete(id);
+      } catch (err) {
+        previewCleanupErrors.push(
+          `app preview '${id}': ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
-      this.appPreviews.delete(id);
     }
     for (const [id, srv] of [...this.realPreviews.entries()]) {
       try {
         await srv.stop();
-      } catch {
-        // 停机路径尽最大努力
+        this.realPreviews.delete(id);
+      } catch (err) {
+        previewCleanupErrors.push(
+          `real preview '${id}': ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
-      this.realPreviews.delete(id);
+    }
+    if (previewCleanupErrors.length > 0) {
+      this.stopping = false;
+      throw new Error(
+        `[E_PREVIEW_CLEANUP_FAILED] Daemon shutdown is blocked until preview cleanup succeeds: ${previewCleanupErrors.join("; ")}`,
+      );
     }
 
     if (this.signalCleanupFn) {
@@ -1819,11 +1830,11 @@ export class StagentDaemon {
       });
     }
 
-    // 2) 显式静态根
-    if (input.rootDir) {
-      return this.mountRealPreviewServer(contractId, {
-        rootDir: input.rootDir,
-      });
+    // D6: root_dir is a legacy host-filesystem preview escape hatch.
+    if (input.rootDir !== undefined) {
+      throw new PreviewContainerBlockedError(
+        "root_dir host filesystem preview is disabled by D6; use an approved isolated container preview.",
+      );
     }
 
     // 3) W8a / D6: 严格阻断——不回退到占位试玩桩页面
@@ -1969,14 +1980,12 @@ export class StagentDaemon {
   private async mountRealPreviewServer(
     contractId: string,
     options: {
-      rootDir?: string;
       attachUrl?: string;
       expectedHeader?: PreviewIdentityHeader;
     },
   ): Promise<RealPlaytestStatusPayload> {
     const server = createRealPreviewServer({
       contractId,
-      ...(options.rootDir === undefined ? {} : { rootDir: options.rootDir }),
       ...(options.attachUrl === undefined
         ? {}
         : { attachUrl: options.attachUrl }),
@@ -2023,6 +2032,7 @@ export class StagentDaemon {
     if (app) {
       try {
         await stopAppPreview(app);
+        this.appPreviews.delete(id);
       } catch (err) {
         cleanupError = err;
         try {
@@ -2041,8 +2051,6 @@ export class StagentDaemon {
         } catch {
           // ignore log failure
         }
-      } finally {
-        this.appPreviews.delete(id);
       }
     }
     const server = this.realPreviews.get(id);
@@ -4674,6 +4682,15 @@ export class StagentDaemon {
         return;
       }
 
+      if (body.root_dir !== undefined) {
+        this.sendJson(res, 403, {
+          error: E_PREVIEW_CONTAINER_BLOCKED,
+          message:
+            "root_dir host filesystem preview is disabled by D6; use an approved isolated container preview.",
+        });
+        return;
+      }
+
       const contractId =
         typeof body.contract_id === "string" ? body.contract_id.trim() : "";
       if (!contractId) {
@@ -4700,8 +4717,6 @@ export class StagentDaemon {
         typeof body.attach_url === "string"
           ? body.attach_url.trim()
           : undefined;
-      const rootDir =
-        typeof body.root_dir === "string" ? body.root_dir.trim() : undefined;
       const worktreeDir =
         typeof (body as { worktree_dir?: unknown }).worktree_dir === "string"
           ? String((body as { worktree_dir?: unknown }).worktree_dir).trim()
@@ -4724,7 +4739,6 @@ export class StagentDaemon {
       const stubFallback =
         !stubExplicit &&
         attachUrl === undefined &&
-        (rootDir === undefined || rootDir === "") &&
         !worktreeExists;
       const stub = stubExplicit || stubFallback;
 
@@ -4732,7 +4746,6 @@ export class StagentDaemon {
         contractId,
         stub,
         ...(attachUrl ? { attachUrl } : {}),
-        ...(rootDir ? { rootDir } : {}),
         ...(worktreeDir ? { worktreeDir } : {}),
         ...(title ? { title } : {}),
       });
