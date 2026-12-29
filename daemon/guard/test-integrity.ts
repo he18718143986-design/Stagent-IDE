@@ -153,7 +153,6 @@ export function getMinimalBaselineEnv(): NodeJS.ProcessEnv {
   const allowlist = [
     "PATH",
     "HOME",
-    "NODE_ENV",
     "LANG",
     "LC_ALL",
     "SYSTEMROOT",

@@ -12,6 +12,7 @@ import type {
 import type { ChatEvent } from "../../src/lib/chat-events";
 import { createDaemon, type StagentDaemon } from "../../daemon/server";
 import { measureSchedulingStallMs } from "../helpers/load";
+import { git } from "../helpers/git";
 
 /** 可控假适配器：按 tick 吐字，记录收到的 nativeSessionId / history */
 class FakeAdapter implements ChatAdapter {
@@ -176,6 +177,12 @@ describe("TASK-C.6 会话 HTTP + WS 帧", () => {
 
   it("创建会话、发消息、打断，未鉴权 401", async () => {
     repo = fs.mkdtempSync(path.join(os.tmpdir(), "stagent-chat-http-"));
+    git(repo, ["init", "-q", "-b", "main"]);
+    git(repo, ["config", "user.email", "t@example.com"]);
+    git(repo, ["config", "user.name", "T"]);
+    fs.writeFileSync(path.join(repo, "README.md"), "# chat test\n");
+    git(repo, ["add", "."]);
+    git(repo, ["commit", "-q", "-m", "init"]);
     daemon = createDaemon({
       repoRoot: repo,
       // 端口必须与 integration/resume-abort.test.ts（3690~3695）错开：

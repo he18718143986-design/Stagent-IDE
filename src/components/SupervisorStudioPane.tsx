@@ -71,6 +71,16 @@ function resolveStudioNotice(
         "暂存区已清理，工作树与验收现场已保留。请基于最新主分支重做并重新验证，或中止/人工查看差异。",
     };
   }
+  if (msg.includes("E_MERGE_TREE_MISMATCH")) {
+    return {
+      kind: "blocked",
+      code: "E_MERGE_TREE_MISMATCH",
+      title: "合并树与验收树不一致 · 已阻断提交",
+      detail: msg,
+      nextStep:
+        "暂存区已清理，预占 Nonce 已释放。请核查工作树与候选提交差异后重新验证再尝试合入。",
+    };
+  }
   if (msg.includes("E_TARGET_BRANCH_ADVANCED")) {
     return {
       kind: "blocked",
