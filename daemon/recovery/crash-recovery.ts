@@ -491,23 +491,24 @@ export async function recoverDaemonState(options: {
         continue;
       }
 
-      if (reservedNonces.length > 0 || squashMatchesContract) {
-        // A successful history lookup proved no commit landed; discard only
-        // this contract's pre-commit sidecar journal.
-        const pendingSidecar = path.join(
-          repoRoot,
-          ".stagent",
-          "recovery",
-          "scheme-items-pending",
-          `${contractId}.json`,
+      // A successful history lookup proved no commit landed; discard only
+      // this contract's pre-commit sidecar journal.
+      const pendingSidecar = path.join(
+        repoRoot,
+        ".stagent",
+        "recovery",
+        "scheme-items-pending",
+        `${contractId}.json`,
+      );
+      try {
+        if (fs.existsSync(pendingSidecar)) fs.unlinkSync(pendingSidecar);
+      } catch (err) {
+        report.errors.push(
+          `remove uncommitted Scheme-Items journal for '${contractId}' failed: ${(err as Error).message}`,
         );
-        try {
-          if (fs.existsSync(pendingSidecar)) fs.unlinkSync(pendingSidecar);
-        } catch (err) {
-          report.errors.push(
-            `remove uncommitted Scheme-Items journal for '${contractId}' failed: ${(err as Error).message}`,
-          );
-        }
+      }
+
+      if (reservedNonces.length > 0 || squashMatchesContract) {
         if (squashMatchesContract && squashMsg) {
           // Only clear main repo merge state when SQUASH_MSG explicitly identifies this contract
           await execGit(["reset", "--merge"], repoRoot);
