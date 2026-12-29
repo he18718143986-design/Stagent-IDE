@@ -361,6 +361,7 @@ export async function recoverDaemonState(options: {
         (registered.size === 0 || registered.has(realWorktreePath));
 
       if (landedCommitSha) {
+        let nonceCommitFailed = false;
         for (const binding of reservedNonces) {
           try {
             nonceStore.commitNonce({
@@ -368,10 +369,25 @@ export async function recoverDaemonState(options: {
               reservation_id: binding.reservation_id,
             });
           } catch (err) {
+            nonceCommitFailed = true;
             report.errors.push(
               `commit reserved nonce for '${contractId}' failed: ${(err as Error).message}`,
             );
           }
+        }
+        // Do not publish MERGED while a reserved Nonce is still uncommitted.
+        // Leave the contract AUDITED so the next recovery pass can retry.
+        if (nonceCommitFailed) {
+          report.records.push({
+            contractId,
+            from: "AUDITED",
+            to: "AUDITED",
+            outcome: "SKIPPED",
+            reasonCode: "MERGE_COMMIT_ALREADY_LANDED",
+            worktreeExisted,
+            commitSha: landedCommitSha,
+          });
+          continue;
         }
         contract.lifecycle_state = "MERGED";
         writeStateFile(file, contract);
