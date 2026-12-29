@@ -88,9 +88,22 @@ export function decideWrite(
   return { allowed: true, reason: "ok", absolutePath: abs, relativePath: rel };
 }
 
+export class SystemPathForbiddenError extends Error {
+  readonly code = "E_SYSTEM_PATH_FORBIDDEN";
+  readonly statusCode = 403;
+  constructor(message = "系统目录不可读") {
+    super(message);
+    this.name = "SystemPathForbiddenError";
+  }
+}
+
 export function readFileFor(ctx: FileAccessContext, target: string) {
   const root = rootOf(ctx);
   const r = resolveSafeWorktreePath(root, target);
+  const segs = r.relativePath.split(/[\\/]/);
+  if (segs.some((s) => SYSTEM_SEGMENTS.includes(s))) {
+    throw new SystemPathForbiddenError("系统目录不可读");
+  }
   const stat = fs.statSync(r.absolutePath);
   if (stat.size > MAX_EDITOR_FILE_BYTES)
     throw new Error("文件过大，编辑器不打开（>1MB）");

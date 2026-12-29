@@ -118,7 +118,11 @@ import {
   waitReady,
   type AppPreviewHandle,
 } from "./supervisor/preview/app-runner";
-import { REAL_PREVIEW_PORT_RANGE } from "./supervisor/preview/types";
+import {
+  E_PREVIEW_CONTAINER_BLOCKED,
+  PreviewContainerBlockedError,
+  REAL_PREVIEW_PORT_RANGE,
+} from "./supervisor/preview/types";
 import {
   createSessionToken,
   clearSessionToken,
@@ -351,6 +355,7 @@ import {
   listRepoTreePaths,
   readFileFor,
   recordViolation,
+  SystemPathForbiddenError,
   type FileAccessContext,
 } from "./editor/worktree-files";
 import { deleteRepoPath } from "./editor/repo-delete";
@@ -1867,7 +1872,31 @@ export class StagentDaemon {
           return payload;
         }
 
-        const app = await startAppPreview({ worktreeDir, port });
+        let app: AppPreviewHandle;
+        try {
+          // W8a / D6: host execution fallback removed; fails closed with E_PREVIEW_CONTAINER_BLOCKED until W8b provides an approved isolated PreviewContainerHost.
+          app = await startAppPreview({
+            contractId,
+            worktreeDir,
+            port,
+          });
+        } catch (err) {
+          const isBlocked = err instanceof PreviewContainerBlockedError;
+          const message = isBlocked
+            ? err.message
+            : `[${E_PREVIEW_CONTAINER_BLOCKED}] ${err instanceof Error ? err.message : String(err)}`;
+          const payload: RealPlaytestStatusPayload = {
+            contract_id: contractId,
+            url: "",
+            port,
+            status: "ERROR",
+            owned: false,
+            message,
+            updated_at: new Date().toISOString(),
+          };
+          this.emitRealPlaytestStatus(payload);
+          return payload;
+        }
         const ready = await waitReady(port, {
           getStderr: () => app.stderr(),
         });
@@ -3634,6 +3663,13 @@ export class StagentDaemon {
       }
       this.sendJson(res, 405, { error: "Method Not Allowed" });
     } catch (err) {
+      if (err instanceof SystemPathForbiddenError) {
+        this.sendJson(res, 403, {
+          error: err.code,
+          message: err.message,
+        });
+        return;
+      }
       this.sendJson(res, 400, { error: (err as Error).message });
     }
   }
@@ -4653,13 +4689,12 @@ export class StagentDaemon {
   }
 
   /**
-   * TASK-C.8c：无钥匙冷开自救。
-   * POST /api/session/relaunch —— 不要求 Bearer（调用方恰恰没有钥匙）。
-   * 仅返回「当前」Daemon 工作区的带 #token= launchUrl；不开放任意路径；
-   * 不打印 Token；Daemon 本就只听 127.0.0.1。
+   * AUTH-03：无钥匙一键重开已停用（方案 A）。
+   * 禁止通过未鉴权 HTTP 端点返回携带主 sessionToken 的 launchUrl；
+   * 用户需通过本机 CLI（npx tsx bin/stagent.ts open <repoPath>）重新打开。
    */
   private handleSessionRelaunch(
-    req: http.IncomingMessage,
+    _req: http.IncomingMessage,
     res: http.ServerResponse,
     method: string,
   ): void {
@@ -4667,36 +4702,10 @@ export class StagentDaemon {
       this.sendJson(res, 405, { error: "Method not allowed" });
       return;
     }
-    const token = this.getSessionToken();
-    if (!token || this.currentPort === null) {
-      this.sendJson(res, 503, {
-        error: "当前工作台尚未就绪，请稍后再试。",
-        code: "E_SESSION_NOT_READY",
-      });
-      return;
-    }
-    const launch = buildWorkspaceLaunchUrl(
-      { port: this.currentPort, token },
-      {
-        forceUiUrl: process.env["STAGENT_UI_URL"] !== undefined,
-        ...(process.env["STAGENT_UI_URL"]
-          ? { uiUrl: process.env["STAGENT_UI_URL"] }
-          : {}),
-      },
-    );
-    try {
-      recordRecentProject(this.repoRoot);
-    } catch {
-      // ignore
-    }
-    // 响应含 launchUrl（fragment 带 token）；仅本机回环可达；实现不得把 token 打进日志
-    this.sendJson(res, 200, {
-      path: this.repoRoot,
-      port: this.currentPort,
-      reused: true,
-      sameOrigin: launch.sameOrigin,
-      uiUrl: launch.uiUrl,
-      launchUrl: launch.launchUrl,
+    this.sendJson(res, 410, {
+      error:
+        "已停用无钥匙一键重开。请在本机终端执行 npx tsx bin/stagent.ts open <项目路径> 重新打开。",
+      code: "E_SESSION_RELAUNCH_DISABLED",
     });
   }
 
@@ -5890,10 +5899,20 @@ export class StagentDaemon {
       return;
     }
 
-    if (
-      method === "GET" &&
-      (pathname === "/health" || pathname === "/api/status")
-    ) {
+    // AUTH-03：最小化未鉴权存活探针，不暴露 pid/port/repoRoot/currentBranch/activeContracts
+    if (method === "GET" && pathname === "/health") {
+      this.sendJson(res, 200, {
+        status: this.stopping ? "stopping" : "ok",
+      });
+      return;
+    }
+
+    // AUTH-03：完整运行状态仅对已鉴权会话开放
+    if (method === "GET" && pathname === "/api/status") {
+      if (!this.isAuthorized(req)) {
+        this.sendJson(res, 401, { error: "Unauthorized" });
+        return;
+      }
       const branchRes = await execGit(
         ["rev-parse", "--abbrev-ref", "HEAD"],
         this.repoRoot,
@@ -5913,7 +5932,7 @@ export class StagentDaemon {
       return;
     }
 
-    // TASK-C.8c：无钥匙一键重开（故意不要求 AUTH）
+    // AUTH-03：无钥匙一键重开已停用（返回 410 Gone，绝不签发/暴露 Token）
     if (pathname === "/api/session/relaunch") {
       this.handleSessionRelaunch(req, res, method);
       return;

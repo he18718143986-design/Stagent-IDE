@@ -203,8 +203,8 @@ Worker 修改既有测试文件（只可能发生在 `refactor` 合同里）时�
 | :--- | :--- |
 | 1. 选命令 | 按顺序取 Worktree 中 `package.json` 存在的第一个脚本：`dev` → `start` → `preview`。都没有：沿用现有静态目录模式（`dist/`、`build/`、`public/` 中第一个存在的），再没有则显示「这个项目没有可预览的页面」 |
 | 2. 分端口 | 复用真机预览端口段 **4200～4210**（`daemon/supervisor/preview/types.ts`）；以 `PORT` 环境变量传入。不新开端口段，避开 Demo 的 4100～4110 |
-| 3. 启动 | 用 `daemon/worker/cli-host/process-host.ts::spawnManaged` 启动长驻进程（`runCommand` 只在进程退出时返回，不适用），cwd = Worktree；环境变量走 `daemon/runner/env-filter.ts` 白名单。预览是 Daemon 自有进程，与 Demo 预览服务同类，不进合同 `allowed_commands`，不改合同 |
-| 4. 探活 | 每 500ms 对 `http://127.0.0.1:<port>/` 发 GET，任意 HTTP 响应（含 3xx / 4xx）即就绪；默认 30 秒超时（可注入，测试用更短值）→ 预览失败卡，附 stdout / stderr 尾部 |
+| 3. 启动 | 仅允许在独立隔离容器宿主（`PreviewContainerHost`）中以已批准的不可变镜像 `@sha256` digest 启动预览（D6）；禁止回退到宿主机 `spawnManaged` 直接执行 Worktree 代码。容器 runtime 或已批准 digest 缺失时必须 fail-closed 返回 `E_PREVIEW_CONTAINER_BLOCKED` |
+| 4. 探活 | 每 500ms 对 `http://127.0.0.1:<port>/` 发 GET，必须返回 2xx 健康响应且匹配预期候选身份标识（`expectedHeader` / 候选树绑定，D4 / I-08），禁止将任意 3xx/4xx 或外来监听视为就绪；默认 30 秒超时（可注入，测试用更短值）→ 预览失败卡，附 stdout / stderr 尾部 |
 | 5. 挂载 | 以真机预览的「登记已有 URL」模式注册，中栏 `RealPlaytestPane` 加载 |
 | 6. 回收 | 合入、放弃、合同 `ABORTED`、Daemon 退出时，对进程组 SIGTERM，3 秒后 SIGKILL（复用 `daemon/runner/process-tree.ts`），释放端口 |
 

@@ -18,6 +18,10 @@ export interface DaemonConnection {
 
 export interface DaemonHealth {
   status: "ok" | "stopping";
+}
+
+export interface DaemonStatus {
+  status: "ok" | "stopping";
   version: string;
   pid: number;
   port: number;
@@ -25,6 +29,7 @@ export interface DaemonHealth {
   /** 主工作区真实分支（P.1 顺手修） */
   currentBranch?: string | null;
   uptime: number;
+  activeContracts?: string[];
 }
 
 export class DaemonApiError extends Error {
@@ -298,6 +303,12 @@ export async function fetchHealth(
   return (await res.json()) as DaemonHealth;
 }
 
+export async function fetchDaemonStatus(
+  conn: DaemonConnection,
+): Promise<DaemonStatus> {
+  return request<DaemonStatus>(conn, "/api/status");
+}
+
 /** TASK-D.1c：本机最近工作区（用户级配置，非业务仓） */
 export interface RecentProjectItem {
   path: string;
@@ -430,27 +441,17 @@ export async function createEmptyProjectViaDaemon(
 }
 
 /**
- * TASK-C.8c：无钥匙冷开自救——不带 Authorization，仅唤起「当前」Daemon 工作区。
- * 成功后用返回的 launchUrl（含 #token=）整页跳转；调用方勿把 Token 打进日志/UI。
+ * AUTH-03：无钥匙冷开接口已停用。请通过本机终端命令重新打开工作区：
+ * `npx tsx bin/stagent.ts open <项目路径>`
  */
 export async function relaunchCurrentSession(
-  baseUrl?: string,
+  _baseUrl?: string,
 ): Promise<OpenRecentProjectResult> {
-  const url = `${normalizeBaseUrl(baseUrl ?? loadConnection().baseUrl)}/api/session/relaunch`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-  });
-  const textBody = await res.text();
-  const body = textBody ? (JSON.parse(textBody) as unknown) : {};
-  if (!res.ok) {
-    const message =
-      typeof body === "object" && body && "error" in body
-        ? String((body as { error: unknown }).error)
-        : `HTTP ${res.status}`;
-    throw new DaemonApiError(res.status, message);
-  }
-  return body as OpenRecentProjectResult;
+  throw new DaemonApiError(
+    410,
+    "已停用无钥匙一键重开。请在本机终端执行 npx tsx bin/stagent.ts open <项目路径> 重新打开。",
+    { code: "E_SESSION_RELAUNCH_DISABLED" },
+  );
 }
 
 export async function listContracts(

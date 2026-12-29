@@ -12,7 +12,6 @@ import {
   resolveAssistantMode,
   type AssistantModeSurface,
 } from "@/lib/assistant-mode";
-import { relaunchCurrentSession } from "@/lib/daemon-api";
 import { ClarificationChoiceCard } from "@/components/supervisor/ClarificationChoiceCard";
 import type { ClarificationQuestion } from "@/lib/journey/clarification";
 import { traceCtaClick, traceCtaDisabled } from "@/lib/ui-trace";
@@ -102,8 +101,6 @@ export function AgentChatPane({
   const chat = injectedSession ?? owned;
   const [draft, setDraft] = useState("");
   const [routing, setRouting] = useState(false);
-  const [relaunchBusy, setRelaunchBusy] = useState(false);
-  const [relaunchError, setRelaunchError] = useState<string | null>(null);
   const ensuringSessionRef = useRef(false);
   const [sessionReady, setSessionReady] = useState(false);
   const current = chat.sessions.find((s) => s.id === chat.sessionId);
@@ -150,21 +147,6 @@ export function AgentChatPane({
   }, [transport, chat.sessionId, adapterChoice, assistant.mode, newSession]);
 
   if (!transport) {
-    const doRelaunch = () => {
-      setRelaunchBusy(true);
-      setRelaunchError(null);
-      void relaunchCurrentSession()
-        .then((result) => {
-          window.location.assign(result.launchUrl);
-        })
-        .catch((err) => {
-          setRelaunchError(
-            (err as Error).message ||
-              "一键重开失败。可点左栏「打开项目」，或到设置粘贴钥匙。",
-          );
-          setRelaunchBusy(false);
-        });
-    };
     return (
       <div
         data-testid="agent-chat"
@@ -173,34 +155,13 @@ export function AgentChatPane({
       >
         <p className="font-semibold">还没连上工作台，暂时不能和助手对话。</p>
         <p className="mt-2">
-          多半是这个标签页没带上访问钥匙。先点下面一键重开——不必去终端，也不必手拷
-          Token。
+          为防止本机其他网页窃取会话凭据，已停用无钥匙一键重开。请在本机终端重新打开：
         </p>
-        <button
-          type="button"
-          data-testid="chat-relaunch-with-token"
-          data-primary-cta={
-            !primaryCtaTestId || primaryCtaTestId === "chat-relaunch-with-token"
-              ? "true"
-              : undefined
-          }
-          disabled={relaunchBusy}
-          onClick={doRelaunch}
-          className="mt-3 w-full rounded border border-amber-700/50 bg-background px-3 py-2 text-left font-medium hover:bg-accent disabled:opacity-50"
-        >
-          {relaunchBusy ? "正在重开…" : "一键重开（带钥匙）"}
-        </button>
-        {relaunchError ? (
-          <p
-            role="alert"
-            data-testid="chat-relaunch-error"
-            className="mt-2 text-destructive"
-          >
-            {relaunchError}
-          </p>
-        ) : null}
+        <code className="mt-2 block break-all rounded bg-muted px-2 py-1 text-xs">
+          npx tsx bin/stagent.ts open &lt;项目路径&gt;
+        </code>
         <p className="mt-3 text-xs opacity-70">
-          若按钮失败：再到左栏「打开项目」备用入口，或左下角 ⚙️ 设置粘贴钥匙。
+          也可以前往左下角 ⚙️ 设置，手动粘贴访问钥匙后连接。
         </p>
       </div>
     );

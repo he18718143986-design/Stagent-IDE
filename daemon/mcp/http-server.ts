@@ -66,6 +66,8 @@ export interface McpHttpServerOptions {
   gateway?: ScopedWorktreeGateway | (() => ScopedWorktreeGateway | undefined);
   allowedTools?: string[];
   isAuthorized?: ((req: http.IncomingMessage) => boolean) | undefined;
+  /** Explicit CORS origin allowlist; empty by default (no wildcard, no reflection). */
+  allowedOrigins?: readonly string[] | undefined;
 }
 
 export class McpHttpServer {
@@ -73,6 +75,7 @@ export class McpHttpServer {
   private readonly allowedTools: Set<string>;
   private readonly isAuthorized?:
     ((req: http.IncomingMessage) => boolean) | undefined;
+  private readonly allowedOrigins: Set<string>;
 
   constructor(options: McpHttpServerOptions = {}) {
     if (typeof options.gateway === "function") {
@@ -85,6 +88,7 @@ export class McpHttpServer {
       options.allowedTools ?? [STAGENT_WEB_INGEST_TOOL_NAME],
     );
     this.isAuthorized = options.isAuthorized;
+    this.allowedOrigins = new Set(options.allowedOrigins ?? []);
   }
 
   public setGateway(
@@ -247,13 +251,44 @@ export class McpHttpServer {
   ): Promise<void> {
     const method = req.method ?? "GET";
 
+    const origin =
+      typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    const originAllowed =
+      origin !== undefined && this.allowedOrigins.has(origin);
+
+    const corsHeaders: Record<string, string> = {};
+    if (originAllowed && origin) {
+      corsHeaders["Access-Control-Allow-Origin"] = origin;
+      corsHeaders["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
+      corsHeaders["Access-Control-Allow-Headers"] =
+        "Content-Type, Authorization";
+      corsHeaders["Vary"] = "Origin";
+    }
+
     if (method === "OPTIONS") {
-      res.writeHead(204, {
-        "Access-Control-Allow-Origin": req.headers.origin ?? "*",
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type, Authorization",
-      });
+      if (origin !== undefined && !originAllowed) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: "Forbidden",
+            message: "Origin not allowed",
+          }),
+        );
+        return;
+      }
+      res.writeHead(204, corsHeaders);
       res.end();
+      return;
+    }
+
+    if (origin !== undefined && !originAllowed) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          error: "Forbidden",
+          message: "Origin not allowed",
+        }),
+      );
       return;
     }
 
@@ -266,15 +301,6 @@ export class McpHttpServer {
         }),
       );
       return;
-    }
-
-    const corsHeaders: Record<string, string> = {
-      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization",
-    };
-    if (req.headers.origin) {
-      corsHeaders["Access-Control-Allow-Origin"] = req.headers.origin;
-      corsHeaders["Vary"] = "Origin";
     }
 
     if (method === "GET") {

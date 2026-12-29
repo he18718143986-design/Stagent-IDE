@@ -12,3 +12,48 @@ export interface RealPreviewHandle {
   /** attach 模式无自建进程时为 null */
   readonly owned: boolean;
 }
+
+/** W8a / D6: Real App Preview must fail closed without an isolated container and immutable digest. */
+export const E_PREVIEW_CONTAINER_BLOCKED = "E_PREVIEW_CONTAINER_BLOCKED";
+
+const IMMUTABLE_IMAGE_DIGEST_RE =
+  /^[a-z0-9]+([._-][a-z0-9]+)*(\/[a-z0-9]+([._-][a-z0-9]+)*)*@sha256:[0-9a-f]{64}$/i;
+
+export class PreviewContainerBlockedError extends Error {
+  readonly code = E_PREVIEW_CONTAINER_BLOCKED;
+  readonly reason: string;
+  constructor(reason: string) {
+    super(`[${E_PREVIEW_CONTAINER_BLOCKED}] ${reason}`);
+    this.name = "PreviewContainerBlockedError";
+    this.reason = reason;
+  }
+}
+
+export function isApprovedImmutablePreviewImage(
+  imageRef: string | undefined | null,
+): imageRef is string {
+  if (typeof imageRef !== "string") return false;
+  const trimmed = imageRef.trim();
+  if (!trimmed) return false;
+  // Governance baseline §6: verification container image identity cannot be reused as Preview isolation proof.
+  if (trimmed.toLowerCase().includes("ide-verification")) return false;
+  return IMMUTABLE_IMAGE_DIGEST_RE.test(trimmed);
+}
+
+export interface PreviewContainerHostPort {
+  readonly approvedImageDigest: string | null;
+  startPreview(options: {
+    readonly contractId: string;
+    readonly worktreeDir: string;
+    readonly port: number;
+    readonly command: string;
+    readonly args: readonly string[];
+    readonly env: Record<string, string>;
+    readonly identityHeader?: { readonly name: string; readonly value: string };
+  }): Promise<{
+    readonly pid: number;
+    readonly url: string;
+    readonly stderr: () => string;
+    readonly stop: () => Promise<void>;
+  }>;
+}

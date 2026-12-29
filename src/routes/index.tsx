@@ -48,6 +48,7 @@ import {
   fetchDiff,
   fetchDiffFiles,
   fetchEvidence,
+  fetchDaemonStatus,
   fetchHealth,
   fetchSettings,
   fetchTaskGraph,
@@ -1184,9 +1185,12 @@ function Console() {
     try {
       const health = await fetchHealth(conn);
       setConnected(health.status === "ok");
-      setDaemonPort(health.port);
-      setRepoRoot(health.repoRoot);
-      setCurrentBranch(health.currentBranch || "main");
+      if (conn.token) {
+        const status = await fetchDaemonStatus(conn);
+        setDaemonPort(status.port);
+        setRepoRoot(status.repoRoot);
+        setCurrentBranch(status.currentBranch || "main");
+      }
       const listed = await listContracts(conn);
       setContracts(listed);
       setSelectedId((prev) => pickDefaultContractId(listed, prev));

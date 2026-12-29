@@ -4,10 +4,12 @@ import net from "node:net";
 import path from "node:path";
 import { sanitizeEnvironment } from "../../runner/env-filter";
 import { killProcessTree } from "../../runner/process-tree";
+import type { ManagedProcess } from "../../worker/cli-host/process-host";
 import {
-  spawnManaged,
-  type ManagedProcess,
-} from "../../worker/cli-host/process-host";
+  isApprovedImmutablePreviewImage,
+  PreviewContainerBlockedError,
+  type PreviewContainerHostPort,
+} from "./types";
 
 /**
  * TASK-L.5：在 Worktree 里启动用户应用的真实预览进程。
@@ -40,12 +42,18 @@ export interface PickedPreviewCommand {
 }
 
 export interface StartAppPreviewOptions {
+  readonly contractId?: string | undefined;
   readonly worktreeDir: string;
   readonly port: number;
   /** 覆盖脚本选择；缺省走 pickPreviewCommand */
   readonly command?: PickedPreviewCommand | undefined;
   /** 注入到子进程的额外环境（PORT 始终覆盖） */
   readonly extraEnv?: Record<string, string> | undefined;
+  /** W8a / D6: Required isolated container host backed by an approved immutable @sha256 image digest */
+  readonly containerHost?: PreviewContainerHostPort | undefined;
+  /** D4 / I-08: Optional candidate identity header verified during readiness probe */
+  readonly identityHeader?:
+    { readonly name: string; readonly value: string } | undefined;
 }
 
 export interface AppPreviewHandle {
@@ -54,10 +62,12 @@ export interface AppPreviewHandle {
   readonly url: string;
   readonly worktreeDir: string;
   readonly script: PreviewScriptName;
-  /** 最近 stderr 尾部（最多约 16KB，由 spawnManaged 维护） */
+  /** 最近 stderr 尾部 */
   stderr(): string;
   /** @internal 供 stopAppPreview 使用 */
-  readonly _managed: ManagedProcess;
+  readonly _managed?: ManagedProcess | undefined;
+  /** @internal 容器宿主停止句柄 */
+  readonly _stopContainer?: (() => Promise<void>) | undefined;
 }
 
 export interface WaitReadyOptions {
@@ -283,44 +293,38 @@ export async function startAppPreview(
     executable: picked.command,
     args: picked.args,
   });
-  const managed = spawnManaged({
-    command: resolved.executable,
-    args: [...resolved.args],
-    cwd: worktreeDir,
-    env,
-    // 预览回收走 process-tree：SIGTERM → 3s → SIGKILL；此处缩短 spawnManaged
-    // 自带的 SIGINT 阶，避免与 stopAppPreview 的树杀策略打架。
-    sigintGraceMs: 200,
-    sigtermGraceMs: 500,
-  });
-
-  if (managed.pid === undefined) {
-    await managed.stop();
-    throw new Error(
-      `[E_APP_PREVIEW_SPAWN_FAILED] 无法启动预览进程（无 pid）\n${managed.stderr()}`,
+  const containerHost = options.containerHost;
+  if (!containerHost) {
+    throw new PreviewContainerBlockedError(
+      "Real App Preview requires an isolated container host; host execution fallback is disabled (D6).",
+    );
+  }
+  if (!isApprovedImmutablePreviewImage(containerHost.approvedImageDigest)) {
+    throw new PreviewContainerBlockedError(
+      "Approved immutable Preview image @sha256 digest is missing or invalid (verification image reuse is forbidden).",
     );
   }
 
-  // 空转消费 stdout，避免管道背压把子进程卡住
-  void (async () => {
-    try {
-      for await (const _line of managed.lines) {
-        // discard
-      }
-    } catch {
-      // 进程退出时迭代结束
-    }
-  })();
-
-  const url = `http://127.0.0.1:${port}/`;
-  return {
-    pid: managed.pid,
+  const started = await containerHost.startPreview({
+    contractId: options.contractId ?? "preview",
+    worktreeDir,
     port,
-    url,
+    command: resolved.executable,
+    args: [...resolved.args],
+    env,
+    ...(options.identityHeader
+      ? { identityHeader: options.identityHeader }
+      : {}),
+  });
+
+  return {
+    pid: started.pid,
+    port,
+    url: started.url,
     worktreeDir,
     script: picked.script,
-    stderr: () => managed.stderr(),
-    _managed: managed,
+    stderr: () => started.stderr(),
+    _stopContainer: started.stop,
   };
 }
 
@@ -342,9 +346,10 @@ function probeOnce(
 ): Promise<boolean> {
   return new Promise((resolve) => {
     const req = http.get({ host, port, path: "/", timeout: 1_500 }, (res) => {
-      // 缺省：任意 HTTP 响应（含 3xx / 4xx）即就绪。
-      // 若调用方给了 expectedHeader，则必须头值一致。
-      const matched = headerValueEquals(res, expectedHeader);
+      // D4 / I-08: require 2xx healthy response and matching identity header when provided.
+      const status = res.statusCode ?? 0;
+      const healthy = status >= 200 && status < 300;
+      const matched = healthy && headerValueEquals(res, expectedHeader);
       res.resume();
       resolve(matched);
     });
@@ -390,6 +395,14 @@ export async function waitReady(
  * 回收预览进程组：SIGTERM → 3s → SIGKILL（复用 process-tree）。
  */
 export async function stopAppPreview(handle: AppPreviewHandle): Promise<void> {
+  if (handle._stopContainer) {
+    try {
+      await handle._stopContainer();
+    } catch {
+      // 尽最大努力
+    }
+    return;
+  }
   try {
     await killProcessTree(handle.pid, {
       graceMs: 3_000,
@@ -398,10 +411,12 @@ export async function stopAppPreview(handle: AppPreviewHandle): Promise<void> {
   } catch {
     // 尽最大努力
   }
-  try {
-    await handle._managed.stop();
-  } catch {
-    // 进程可能已被树杀
+  if (handle._managed) {
+    try {
+      await handle._managed.stop();
+    } catch {
+      // 进程可能已被树杀
+    }
   }
 }
 

@@ -17,10 +17,11 @@ import {
 
 function httpGet<T = Record<string, unknown>>(
   url: string,
+  headers: Record<string, string> = {},
 ): Promise<{ statusCode: number; body: T }> {
   return new Promise((resolve, reject) => {
     http
-      .get(url, (res) => {
+      .get(url, { headers }, (res) => {
         let raw = "";
         res.on("data", (chunk) => (raw += chunk));
         res.on("end", () => {
@@ -122,23 +123,29 @@ describe("Task 1.1: Stagent Daemon Server Lifecycle", () => {
     expect(lock).not.toBeNull();
     expect(lock?.port).toBe(info.port);
 
-    // Test GET /health
-    const health = await httpGet<DaemonStatusResponse>(
+    // Test GET /health (minimal unauthenticated liveness probe)
+    const health = await httpGet<{ status: string }>(
       `http://127.0.0.1:${info.port}/health`,
     );
     expect(health.statusCode).toBe(200);
-    expect(health.body.status).toBe("ok");
-    expect(health.body.pid).toBe(process.pid);
-    expect(health.body.port).toBe(info.port);
-    expect(health.body.repoRoot).toBe(path.resolve(tempDir));
+    expect(health.body).toEqual({ status: "ok" });
 
-    // Test GET /api/status
+    // Test GET /api/status requires auth (AUTH-03)
+    const unauthStatus = await httpGet(
+      `http://127.0.0.1:${info.port}/api/status`,
+    );
+    expect(unauthStatus.statusCode).toBe(401);
+
     const status = await httpGet<DaemonStatusResponse>(
       `http://127.0.0.1:${info.port}/api/status`,
+      { authorization: `Bearer ${daemon.getSessionToken() ?? ""}` },
     );
     expect(status.statusCode).toBe(200);
     expect(status.body.status).toBe("ok");
     expect(status.body.version).toBe("0.1.0");
+    expect(status.body.pid).toBe(process.pid);
+    expect(status.body.port).toBe(info.port);
+    expect(status.body.repoRoot).toBe(path.resolve(tempDir));
 
     // Test 404 for unknown endpoint
     const notFound = await httpGet(

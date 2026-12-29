@@ -7,7 +7,6 @@ import {
   loadConnection,
   openWorkspaceByPath,
   pickFolderViaDaemon,
-  relaunchCurrentSession,
   type RecentProjectItem,
 } from "../../lib/daemon-api";
 import { resolveOpenProjectEntryPresentation } from "../../lib/open-project-panel";
@@ -126,23 +125,6 @@ export function OpenProjectEntry({
       navigateLaunch(result.launchUrl);
     } catch (err) {
       setError((err as Error).message || "打开失败");
-      setOpeningPath(null);
-    }
-  };
-
-  const relaunch = async () => {
-    setOpeningPath("__relaunch__");
-    setError(null);
-    try {
-      const result = await relaunchCurrentSession();
-      setOpen(false);
-      setOpeningPath(null);
-      navigateLaunch(result.launchUrl);
-    } catch (err) {
-      setError(
-        (err as Error).message ||
-          "一键重开失败。若工作台没在跑，请展开下方「高级」用终端打开。",
-      );
       setOpeningPath(null);
     }
   };
@@ -288,20 +270,21 @@ export function OpenProjectEntry({
             >
               <p className="font-medium">还没带上访问钥匙。</p>
               <p className="opacity-70">
-                主路径在右侧「一键重开」。这里只是备用入口。
+                为防止本机其他网页窃取会话凭据，已停用无钥匙一键重开。请在终端执行下方命令重新打开，或到设置粘贴访问钥匙。
               </p>
-              <button
-                type="button"
-                data-testid="relaunch-with-token"
-                data-command-role="secondary"
-                disabled={busy}
-                onClick={() => void relaunch()}
-                className="w-full rounded border border-border bg-background px-2 py-1.5 text-left hover:bg-accent disabled:opacity-50"
-              >
-                {openingPath === "__relaunch__"
-                  ? "正在重开…"
-                  : "备用：一键重开（带钥匙）"}
-              </button>
+              <div className="flex items-center gap-1">
+                <code className="min-w-0 flex-1 truncate rounded bg-muted px-1 py-0.5">
+                  {command}
+                </code>
+                <button
+                  type="button"
+                  data-testid="copy-reopen-command"
+                  onClick={() => void copy()}
+                  className="shrink-0 rounded border border-border bg-background px-2 py-0.5 hover:bg-accent"
+                >
+                  {copied ? "已复制" : "复制"}
+                </button>
+              </div>
             </div>
           ) : null}
 

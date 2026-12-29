@@ -225,10 +225,10 @@ Stagent 是面向**非技术业务用户、独立开发者与外包工程师**�
 
 | 维度        | 官方支持与验证基线 (Tier 1)                                               | 兼容支持 (Tier 2)                     | 不支持/降级策略                          |
 | --------- | ---------------------------------------------------------------- | --------------------------------- | --------------------------------- |
-| **操作系统**  | macOS (Darwin arm64 / x64), Linux (Ubuntu 22.04+ x64)            | Windows 11 (x64, 经 Job Object 托管) | 其他 Unix 发行版降级为通用 POSIX 模式         |
+| **操作系统**  | macOS (Darwin arm64, Apple Silicon 真机验证基线；D2)                   | macOS x64 / Linux (Ubuntu 22.04+ x64) / Windows 11 (x64, 经 Job Object 托管，未作发布验收基线) | 非 Apple Silicon 环境未取得真机验收证据前维持 `PARTIAL` / 非发布状态 |
 | **包管理器**  | `pnpm` (>= 8.0)                                                  | `npm` (>= 9.0), `yarn` (classic)  | `bun` / `deno` 暂不提供专用缓存隔离，降级为常规安装 |
 | **语言与框架** | TypeScript / JavaScript, Node.js (>= 18), React / Next.js / Vite | Vue / Svelte, Python (基础验证)       | 暂不支持 Java/Go/Rust 多模块工程的专用语法分析    |
-| **验证命令**  | `tsc --noEmit`, `vitest`, `jest`, `eslint`                       | 自定义 shell 测试脚本                    | 无验证命令工程降级为 `MANUAL_REVIEW` 人工点亮   |
+| **验证命令**  | `tsc --noEmit`, `vitest`, `jest`, `eslint`                       | 自定义 shell 测试脚本                    | 无验证命令工程不得静默降级为人工通过；标记 `BLOCKED`（按 D5 需显式补齐验证规约或获批豁免） |
 
 
 

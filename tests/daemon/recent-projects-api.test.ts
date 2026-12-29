@@ -186,7 +186,7 @@ describe("TASK-D.1c recent-projects API", () => {
     }
   });
 
-  it("C.8c：无钥匙可 POST /api/session/relaunch 拿到 launchUrl", async () => {
+  it("AUTH-03：无钥匙 POST /api/session/relaunch 返回 410 且不泄露 Token", async () => {
     daemon = createDaemon({
       repoRoot: repo,
       startPort: 3631,
@@ -198,18 +198,16 @@ describe("TASK-D.1c recent-projects API", () => {
     const base = `http://127.0.0.1:${info.port}`;
 
     const relaunch = await requestJson<{
-      launchUrl: string;
-      path: string;
-      reused: boolean;
+      code: string;
+      error: string;
+      launchUrl?: string;
     }>(`${base}/api/session/relaunch`, {
       method: "POST",
       headers: { "content-type": "application/json" },
     });
-    expect(relaunch.status).toBe(200);
-    expect(relaunch.body.path).toBe(path.resolve(repo));
-    expect(relaunch.body.reused).toBe(true);
-    expect(relaunch.body.launchUrl).toContain("#token=");
-    expect(relaunch.body.launchUrl).not.toContain("?token=");
-    expect(relaunch.body.launchUrl).toContain(token);
+    expect(relaunch.status).toBe(410);
+    expect(relaunch.body.code).toBe("E_SESSION_RELAUNCH_DISABLED");
+    expect(relaunch.body.launchUrl).toBeUndefined();
+    expect(JSON.stringify(relaunch.body)).not.toContain(token);
   });
 });
