@@ -1042,9 +1042,27 @@ export async function findMergedCommitByEvidenceId(
     "--format=%H",
   ];
   const res = await execGit(args, repoRoot);
-  if (res.exitCode !== 0) return null;
+  if (res.exitCode !== 0) {
+    throw new MergeGateError(
+      "E_GIT_HISTORY_QUERY_FAILED",
+      `Unable to inspect Git history for Evidence ${evidenceId} on ${branch ?? "current HEAD"}: ${res.stderr || res.stdout || `git log exited ${res.exitCode}`}`,
+    );
+  }
   const sha = res.stdout.trim();
   return /^[a-f0-9]{40}$/i.test(sha) ? sha : null;
+}
+
+async function resetSquashMergeOrThrow(
+  repoRoot: string,
+  context: string,
+): Promise<void> {
+  const reset = await execGit(["reset", "--merge"], repoRoot);
+  if (reset.exitCode !== 0) {
+    throw new MergeGateError(
+      "E_MERGE_CLEANUP_FAILED",
+      `Unable to clear squash-merge index/worktree state after ${context}; preserve the repository state for manual recovery: ${reset.stderr || reset.stdout || `git reset --merge exited ${reset.exitCode}`}`,
+    );
+  }
 }
 
 /** Trailer 行形态：`Key: value`，Key 为字母开头的连字符标识 */
@@ -1465,18 +1483,15 @@ async function mergeInternal(
       };
 
       let committed = false;
+      let squashStarted = false;
       try {
-        // 4. Squash merge（W4 / §0.6.3：禁止静默 -X ours，冲突即 reset --merge 并抛 E_MERGE_CONFLICT_REQUIRES_REVERIFY）
+        // 4. Squash merge：所有失败统一执行并校验 reset --merge。
+        squashStarted = true;
         const merge = await execGit(["merge", "--squash", branch], repoRoot);
         if (merge.exitCode !== 0) {
-          // `git merge --squash` 不产生 MERGE_HEAD，`merge --abort` 必然失败，
-          // 必须用 `reset --merge` 清掉冲突标记。
-          await execGit(["reset", "--merge"], repoRoot);
-          releaseReservedNonce();
           throw new MergeGateError(
             E_MERGE_CONFLICT_REQUIRES_REVERIFY,
-            `合并与主分支存在冲突，已停止并清理暂存区；已禁用静默 -X ours 丢弃改动（架构 §0.6.3）。` +
-              `请由用户裁定：基于最新主分支重演并重新验证，或中止/人工核对差异。` +
+            `合并与主分支存在冲突；已禁用静默 -X ours 丢弃改动（架构 §0.6.3）。请由用户裁定：基于最新主分支重演并重新验证，或中止/人工核对差异。` +
               (merge.stderr || merge.stdout
                 ? ` 详情：${(merge.stderr || merge.stdout).trim()}`
                 : ""),
@@ -1486,6 +1501,8 @@ async function mergeInternal(
         // 4.5 暂存区无差异兜底：不提交、释放预占 Nonce，保留合同与 Worktree
         const staged = await execGit(["diff", "--cached", "--quiet"], repoRoot);
         if (staged.exitCode === 0) {
+          await resetSquashMergeOrThrow(repoRoot, "empty squash merge");
+          squashStarted = false;
           releaseReservedNonce();
           return {
             commitSha: "",
@@ -1496,8 +1513,6 @@ async function mergeInternal(
           };
         }
         if (staged.exitCode > 1) {
-          await execGit(["reset", "--merge"], repoRoot);
-          releaseReservedNonce();
           throw new MergeGateError(
             "E_GIT_DIFF_FAILED",
             `git diff --cached failed: ${staged.stderr || staged.stdout}`,
@@ -1538,8 +1553,6 @@ async function mergeInternal(
         assertTrailerBounds(message);
         const commit = await execGit(["commit", "-m", message], repoRoot);
         if (commit.exitCode !== 0) {
-          await execGit(["reset", "--merge"], repoRoot);
-          releaseReservedNonce();
           throw new MergeGateError(
             "E_COMMIT_FAILED",
             `git commit failed: ${commit.stderr || commit.stdout}`,
@@ -1568,6 +1581,14 @@ async function mergeInternal(
           conflictResolution: null as "USER_FIRST_DISCARD" | null,
         };
       } catch (err) {
+        if (!committed && squashStarted) {
+          try {
+            await resetSquashMergeOrThrow(repoRoot, "failed merge transaction");
+          } catch (cleanupErr) {
+            releaseReservedNonce();
+            throw cleanupErr;
+          }
+        }
         if (!committed) {
           releaseReservedNonce();
         }

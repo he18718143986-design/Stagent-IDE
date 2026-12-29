@@ -29,6 +29,7 @@ export type RecoveryOutcome =
   | "RESUMED"
   | "ABORTED"
   | "RECONCILED_MERGED"
+  | "RECONCILE_BLOCKED_NONCE_COMMIT"
   | "MERGE_INTERRUPTED_RELEASED"
   | "SKIPPED";
 
@@ -361,6 +362,7 @@ export async function recoverDaemonState(options: {
         (registered.size === 0 || registered.has(realWorktreePath));
 
       if (landedCommitSha) {
+        let nonceCommitFailed = false;
         for (const binding of reservedNonces) {
           try {
             nonceStore.commitNonce({
@@ -368,10 +370,24 @@ export async function recoverDaemonState(options: {
               reservation_id: binding.reservation_id,
             });
           } catch (err) {
+            nonceCommitFailed = true;
             report.errors.push(
               `commit reserved nonce for '${contractId}' failed: ${(err as Error).message}`,
             );
           }
+        }
+        if (nonceCommitFailed) {
+          // Keep AUDITED so the next startup retries the durable Nonce commit.
+          report.records.push({
+            contractId,
+            from: "AUDITED",
+            to: "AUDITED",
+            outcome: "RECONCILE_BLOCKED_NONCE_COMMIT",
+            reasonCode: "MERGE_COMMIT_ALREADY_LANDED",
+            worktreeExisted,
+            commitSha: landedCommitSha,
+          });
+          continue;
         }
         contract.lifecycle_state = "MERGED";
         writeStateFile(file, contract);
