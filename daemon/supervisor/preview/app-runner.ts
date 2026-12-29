@@ -6,9 +6,12 @@ import { sanitizeEnvironment } from "../../runner/env-filter";
 import { killProcessTree } from "../../runner/process-tree";
 import type { ManagedProcess } from "../../worker/cli-host/process-host";
 import {
+  E_REAL_PREVIEW_IDENTITY_UNVERIFIED,
   isApprovedImmutablePreviewImage,
+  PreviewCleanupFailedError,
   PreviewContainerBlockedError,
   type PreviewContainerHostPort,
+  type PreviewIdentityHeader,
 } from "./types";
 
 /**
@@ -77,12 +80,10 @@ export interface WaitReadyOptions {
   /** 失败时附带 stderr 尾部（测试与失败卡） */
   readonly getStderr?: (() => string) | undefined;
   /**
-   * 若提供，只有响应带有该头且值完全一致才算就绪。
-   * 缺省保持原口径：任意 HTTP 响应（含 3xx / 4xx）即就绪。
-   * 供测试把本夹具与同一端口上的外来 / 残留监听区分开。
+   * D4 / I-08 / W8a: 候选身份头校验（必填，不再允许静默缺省）。
+   * 只有 2xx 响应且该头值完全一致才视为就绪。
    */
-  readonly expectedHeader?:
-    { readonly name: string; readonly value: string } | undefined;
+  readonly expectedHeader: PreviewIdentityHeader;
 }
 
 export type WaitReadyResult =
@@ -363,20 +364,33 @@ function probeOnce(
 
 /**
  * 每 `intervalMs` 对 `http://127.0.0.1:<port>/` 发 GET。
- * 缺省任意 HTTP 响应即就绪；若 `expectedHeader` 有值，则只有头匹配才就绪。
- * 超时返回失败，可附 stderr 尾部。
+ * W8a / D4 / I-08：必须为 2xx 健康响应且匹配 `expectedHeader` 才算就绪；
+ * 缺失或为空的 `expectedHeader` 一律 fail-closed 返回 `{ ready: false }`。
  */
 export async function waitReady(
   port: number,
-  options: WaitReadyOptions = {},
+  options: WaitReadyOptions,
 ): Promise<WaitReadyResult> {
+  const expected = options.expectedHeader;
+  if (
+    !expected ||
+    !expected.name ||
+    !expected.name.trim() ||
+    !expected.value ||
+    !expected.value.trim()
+  ) {
+    return {
+      ready: false,
+      stderrTail: `[${E_REAL_PREVIEW_IDENTITY_UNVERIFIED}] expectedHeader is required for preview readiness probe`,
+    };
+  }
   const intervalMs = options.intervalMs ?? DEFAULT_WAIT_INTERVAL_MS;
   const timeoutMs = options.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
   const host = options.host ?? "127.0.0.1";
   const deadline = Date.now() + Math.max(0, timeoutMs);
 
   for (;;) {
-    const ok = await probeOnce(port, host, options.expectedHeader);
+    const ok = await probeOnce(port, host, expected);
     if (ok) return { ready: true };
     if (Date.now() >= deadline) {
       return {
@@ -392,31 +406,47 @@ export async function waitReady(
 }
 
 /**
- * 回收预览进程组：SIGTERM → 3s → SIGKILL（复用 process-tree）。
+ * 回收预览进程组或容器实例；停止失败不再吞异常，必须抛出
+ * `PreviewCleanupFailedError` 以保留可观测故障证据。
  */
 export async function stopAppPreview(handle: AppPreviewHandle): Promise<void> {
   if (handle._stopContainer) {
     try {
       await handle._stopContainer();
-    } catch {
-      // 尽最大努力
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new PreviewCleanupFailedError(
+        `Failed to stop preview container for port ${handle.port}: ${msg}`,
+        err,
+      );
     }
     return;
   }
+  const errors: unknown[] = [];
   try {
     await killProcessTree(handle.pid, {
       graceMs: 3_000,
       confirmTimeoutMs: 2_000,
     });
-  } catch {
-    // 尽最大努力
+  } catch (err) {
+    errors.push(err);
   }
   if (handle._managed) {
     try {
       await handle._managed.stop();
-    } catch {
-      // 进程可能已被树杀
+    } catch (err) {
+      errors.push(err);
     }
+  }
+  if (errors.length > 0) {
+    const first = errors[0];
+    const msg = errors
+      .map((e) => (e instanceof Error ? e.message : String(e)))
+      .join("; ");
+    throw new PreviewCleanupFailedError(
+      `Failed to stop preview process ${handle.pid} (port ${handle.port}): ${msg}`,
+      first,
+    );
   }
 }
 

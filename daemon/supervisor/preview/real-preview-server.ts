@@ -1,12 +1,15 @@
 import fs from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import path from "node:path";
 import type { RealPlaytestStatusPayload } from "../../../src/lib/ipc/frames";
 import { findAvailablePort } from "../../core/port-finder";
 import {
+  E_REAL_PREVIEW_IDENTITY_UNVERIFIED,
   MAX_REAL_PREVIEW_FILE_BYTES,
   REAL_PREVIEW_ENTRY,
   REAL_PREVIEW_PORT_RANGE,
+  type PreviewIdentityHeader,
   type RealPreviewHandle,
 } from "./types";
 
@@ -58,6 +61,8 @@ export interface RealPreviewServerOptions {
   readonly rootDir?: string | undefined;
   /** 外链挂载（必须是回环 http(s)） */
   readonly attachUrl?: string | undefined;
+  /** W8a / D4 / I-08：attachUrl 必须携带候选身份头并通过 2xx 探测 */
+  readonly expectedHeader?: PreviewIdentityHeader | undefined;
   readonly host?: string | undefined;
   readonly startPort?: number | undefined;
   readonly endPort?: number | undefined;
@@ -132,6 +137,131 @@ function assertLoopbackHttpUrl(raw: string): URL {
   return url;
 }
 
+function isInsideRoot(candidate: string, root: string): boolean {
+  return candidate === root || candidate.startsWith(root + path.sep);
+}
+
+function resolveRealPreviewFile(
+  rootDir: string,
+  candidatePath: string,
+): { ok: true; realFile: string } | { ok: false; status: number } {
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync(path.resolve(rootDir));
+  } catch {
+    return { ok: false, status: 404 };
+  }
+
+  let realTarget: string;
+  try {
+    realTarget = fs.realpathSync(candidatePath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return { ok: false, status: 404 };
+    }
+    return { ok: false, status: 403 };
+  }
+
+  if (!isInsideRoot(realTarget, realRoot)) {
+    return { ok: false, status: 403 };
+  }
+
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(realTarget);
+  } catch {
+    return { ok: false, status: 404 };
+  }
+
+  if (stat.isDirectory()) {
+    const indexPath = path.join(realTarget, REAL_PREVIEW_ENTRY);
+    let realIndex: string;
+    try {
+      realIndex = fs.realpathSync(indexPath);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        return { ok: false, status: 404 };
+      }
+      return { ok: false, status: 403 };
+    }
+    if (!isInsideRoot(realIndex, realRoot)) {
+      return { ok: false, status: 403 };
+    }
+    return { ok: true, realFile: realIndex };
+  }
+
+  return { ok: true, realFile: realTarget };
+}
+
+function verifyAttachIdentity(
+  url: URL,
+  expected: PreviewIdentityHeader | undefined,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (
+    !expected ||
+    !expected.name ||
+    !expected.name.trim() ||
+    !expected.value ||
+    !expected.value.trim()
+  ) {
+    return Promise.resolve({
+      ok: false,
+      message: `[${E_REAL_PREVIEW_IDENTITY_UNVERIFIED}] attachUrl requires expectedHeader bound to the active candidate`,
+    });
+  }
+
+  const client = url.protocol === "https:" ? https : http;
+  const headerName = expected.name.toLowerCase();
+  return new Promise((resolve) => {
+    const req = client.get(
+      {
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port || (url.protocol === "https:" ? 443 : 80),
+        path: url.pathname + url.search,
+        timeout: 2_000,
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        const raw = res.headers[headerName];
+        const values =
+          raw === undefined ? [] : Array.isArray(raw) ? raw : [raw];
+        res.resume();
+        if (status < 200 || status >= 300) {
+          resolve({
+            ok: false,
+            message: `[${E_REAL_PREVIEW_IDENTITY_UNVERIFIED}] attachUrl returned non-2xx status ${status}`,
+          });
+          return;
+        }
+        if (!values.includes(expected.value)) {
+          resolve({
+            ok: false,
+            message: `[${E_REAL_PREVIEW_IDENTITY_UNVERIFIED}] attachUrl identity header '${expected.name}' missing or mismatched`,
+          });
+          return;
+        }
+        resolve({ ok: true });
+      },
+    );
+    req.on("error", (err) => {
+      resolve({
+        ok: false,
+        message: `[${E_REAL_PREVIEW_IDENTITY_UNVERIFIED}] attachUrl probe failed: ${err.message}`,
+      });
+    });
+    req.on("timeout", () => {
+      req.destroy();
+      resolve({
+        ok: false,
+        message: `[${E_REAL_PREVIEW_IDENTITY_UNVERIFIED}] attachUrl probe timed out`,
+      });
+    });
+  });
+}
+
 function emit(
   options: RealPreviewServerOptions,
   partial: Omit<RealPlaytestStatusPayload, "updated_at">,
@@ -204,6 +334,21 @@ export function createRealPreviewServer(
 
       if (options.attachUrl) {
         const url = assertLoopbackHttpUrl(options.attachUrl);
+        const identity = await verifyAttachIdentity(
+          url,
+          options.expectedHeader,
+        );
+        if (!identity.ok) {
+          emit(options, {
+            contract_id: options.contractId,
+            url: "",
+            port: 0,
+            status: "ERROR",
+            owned: false,
+            message: identity.message,
+          });
+          throw new Error(identity.message);
+        }
         const port =
           url.port === ""
             ? url.protocol === "https:"
@@ -268,28 +413,61 @@ export function createRealPreviewServer(
           res.end();
           return;
         }
-        let filePath = resolved.filePath;
-        if (fs.existsSync(filePath) && fs.statSync(filePath).isDirectory()) {
-          filePath = path.join(filePath, REAL_PREVIEW_ENTRY);
+        const realResolved = resolveRealPreviewFile(rootDir, resolved.filePath);
+        if (!realResolved.ok) {
+          res.writeHead(realResolved.status);
+          res.end(realResolved.status === 403 ? "Forbidden" : "Not Found");
+          return;
         }
-        if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+        const filePath = realResolved.realFile;
+        const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+        let fd: number;
+        try {
+          fd = fs.openSync(filePath, fs.constants.O_RDONLY | noFollow);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          res.writeHead(code === "ELOOP" ? 403 : 404);
+          res.end(code === "ELOOP" ? "Forbidden" : "Not Found");
+          return;
+        }
+        let stat: fs.Stats;
+        try {
+          stat = fs.fstatSync(fd);
+        } catch {
+          fs.closeSync(fd);
           res.writeHead(404);
           res.end("Not Found");
           return;
         }
-        const stat = fs.statSync(filePath);
+        if (!stat.isFile()) {
+          fs.closeSync(fd);
+          res.writeHead(404);
+          res.end("Not Found");
+          return;
+        }
         if (stat.size > MAX_REAL_PREVIEW_FILE_BYTES) {
+          fs.closeSync(fd);
           res.writeHead(413);
           res.end("Payload Too Large");
           return;
         }
         res.setHeader("Content-Type", contentTypeFor(filePath));
         if (method === "HEAD") {
+          fs.closeSync(fd);
           res.writeHead(200);
           res.end();
           return;
         }
-        fs.createReadStream(filePath).pipe(res);
+        const stream = fs.createReadStream(filePath, { fd, autoClose: true });
+        stream.on("error", () => {
+          if (!res.headersSent) {
+            res.writeHead(500);
+            res.end();
+          } else {
+            res.destroy();
+          }
+        });
+        stream.pipe(res);
       });
 
       await new Promise<void>((resolve, reject) => {

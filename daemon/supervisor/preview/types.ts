@@ -40,6 +40,26 @@ export function isApprovedImmutablePreviewImage(
   return IMMUTABLE_IMAGE_DIGEST_RE.test(trimmed);
 }
 
+export interface PreviewIdentityHeader {
+  readonly name: string;
+  readonly value: string;
+}
+
+export const PREVIEW_IDENTITY_HEADER_NAME = "x-stagent-preview-candidate";
+export const E_REAL_PREVIEW_IDENTITY_UNVERIFIED =
+  "E_REAL_PREVIEW_IDENTITY_UNVERIFIED";
+export const E_PREVIEW_CLEANUP_FAILED = "E_PREVIEW_CLEANUP_FAILED";
+
+export class PreviewCleanupFailedError extends Error {
+  readonly code = E_PREVIEW_CLEANUP_FAILED;
+  override readonly cause: unknown;
+  constructor(message: string, cause?: unknown) {
+    super(`[${E_PREVIEW_CLEANUP_FAILED}] ${message}`);
+    this.name = "PreviewCleanupFailedError";
+    this.cause = cause;
+  }
+}
+
 export interface PreviewContainerHostPort {
   readonly approvedImageDigest: string | null;
   startPreview(options: {
@@ -49,7 +69,7 @@ export interface PreviewContainerHostPort {
     readonly command: string;
     readonly args: readonly string[];
     readonly env: Record<string, string>;
-    readonly identityHeader?: { readonly name: string; readonly value: string };
+    readonly identityHeader?: PreviewIdentityHeader;
   }): Promise<{
     readonly pid: number;
     readonly url: string;

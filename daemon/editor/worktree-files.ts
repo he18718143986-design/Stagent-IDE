@@ -31,6 +31,88 @@ export function rootOf(ctx: FileAccessContext): string {
   return ctx.contract && ctx.worktreePath ? ctx.worktreePath : ctx.repoRoot;
 }
 
+function hasSystemSegment(relPath: string): boolean {
+  const segs = relPath.split(/[\\/]/);
+  return segs.some((s) => SYSTEM_SEGMENTS.includes(s));
+}
+
+function isInsideRoot(candidate: string, root: string): boolean {
+  return candidate === root || candidate.startsWith(root + path.sep);
+}
+
+/**
+ * Check BOTH the logical relative path AND the resolved realpath (or deepest
+ * existing ancestor for not-yet-created write targets) against SYSTEM_SEGMENTS
+ * and root containment. Prevents internal symlink aliases (e.g. git-alias -> .git)
+ * from bypassing .git / .stagent protection.
+ */
+function inspectSystemPath(
+  root: string,
+  absolutePath: string,
+  relativePath: string,
+): {
+  forbidden: boolean;
+  escapesRoot: boolean;
+  realTarget: string | null;
+} {
+  if (hasSystemSegment(relativePath)) {
+    return { forbidden: true, escapesRoot: false, realTarget: null };
+  }
+
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync(path.resolve(root));
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") {
+      return { forbidden: false, escapesRoot: false, realTarget: null };
+    }
+    return { forbidden: true, escapesRoot: false, realTarget: null };
+  }
+
+  try {
+    const realTarget = fs.realpathSync(absolutePath);
+    if (!isInsideRoot(realTarget, realRoot)) {
+      return { forbidden: true, escapesRoot: true, realTarget };
+    }
+    const relReal = path.relative(realRoot, realTarget);
+    if (hasSystemSegment(relReal)) {
+      return { forbidden: true, escapesRoot: false, realTarget };
+    }
+    return { forbidden: false, escapesRoot: false, realTarget };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      // Target does not exist yet: inspect deepest existing ancestor so writes
+      // like `git-alias/new-file` or `stagent-alias/x` are also blocked.
+      let ancestor = path.dirname(absolutePath);
+      const resolvedRoot = path.resolve(root);
+      while (
+        ancestor !== path.dirname(ancestor) &&
+        ancestor.length >= resolvedRoot.length &&
+        !fs.lstatSync(ancestor, { throwIfNoEntry: false })
+      ) {
+        ancestor = path.dirname(ancestor);
+      }
+      try {
+        const realAncestor = fs.realpathSync(ancestor);
+        if (!isInsideRoot(realAncestor, realRoot)) {
+          return { forbidden: true, escapesRoot: true, realTarget: null };
+        }
+        const relAncestor = path.relative(realRoot, realAncestor);
+        if (hasSystemSegment(relAncestor)) {
+          return { forbidden: true, escapesRoot: false, realTarget: null };
+        }
+        return { forbidden: false, escapesRoot: false, realTarget: null };
+      } catch {
+        return { forbidden: true, escapesRoot: false, realTarget: null };
+      }
+    }
+    // ELOOP / EACCES / unexpected errors fail closed
+    return { forbidden: true, escapesRoot: false, realTarget: null };
+  }
+}
+
 export function decideWrite(
   ctx: FileAccessContext,
   target: string,
@@ -50,11 +132,11 @@ export function decideWrite(
       relativePath: target,
     };
   }
-  const segs = rel.split(/[\\/]/);
-  if (segs.some((s) => SYSTEM_SEGMENTS.includes(s))) {
+  const sysCheck = inspectSystemPath(root, abs, rel);
+  if (sysCheck.forbidden) {
     return {
       allowed: false,
-      reason: "系统目录不可写",
+      reason: sysCheck.escapesRoot ? "路径超出工作区范围" : "系统目录不可写",
       absolutePath: abs,
       relativePath: rel,
     };
@@ -100,19 +182,41 @@ export class SystemPathForbiddenError extends Error {
 export function readFileFor(ctx: FileAccessContext, target: string) {
   const root = rootOf(ctx);
   const r = resolveSafeWorktreePath(root, target);
-  const segs = r.relativePath.split(/[\\/]/);
-  if (segs.some((s) => SYSTEM_SEGMENTS.includes(s))) {
-    throw new SystemPathForbiddenError("系统目录不可读");
+  const sysCheck = inspectSystemPath(root, r.absolutePath, r.relativePath);
+  if (sysCheck.forbidden) {
+    throw new SystemPathForbiddenError(
+      sysCheck.escapesRoot ? "路径超出工作区范围" : "系统目录不可读",
+    );
   }
-  const stat = fs.statSync(r.absolutePath);
-  if (stat.size > MAX_EDITOR_FILE_BYTES)
-    throw new Error("文件过大，编辑器不打开（>1MB）");
-  return {
-    path: r.relativePath,
-    root,
-    content: fs.readFileSync(r.absolutePath, "utf8"),
-    writable: decideWrite(ctx, target).allowed,
-  };
+  const readPath = sysCheck.realTarget ?? r.absolutePath;
+  const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(readPath, fs.constants.O_RDONLY | noFollow);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new Error("目标不是普通文件");
+    }
+    if (stat.size > MAX_EDITOR_FILE_BYTES) {
+      throw new Error("文件过大，编辑器不打开（>1MB）");
+    }
+    return {
+      path: r.relativePath,
+      root,
+      content: fs.readFileSync(fd, "utf8"),
+      writable: decideWrite(ctx, target).allowed,
+    };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ELOOP") {
+      throw new SystemPathForbiddenError("系统目录不可读");
+    }
+    throw err;
+  } finally {
+    if (fd !== undefined) {
+      fs.closeSync(fd);
+    }
+  }
 }
 
 export interface ViolationRecord {

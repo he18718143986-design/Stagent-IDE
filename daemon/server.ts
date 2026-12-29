@@ -120,8 +120,10 @@ import {
 } from "./supervisor/preview/app-runner";
 import {
   E_PREVIEW_CONTAINER_BLOCKED,
+  PREVIEW_IDENTITY_HEADER_NAME,
   PreviewContainerBlockedError,
   REAL_PREVIEW_PORT_RANGE,
+  type PreviewIdentityHeader,
 } from "./supervisor/preview/types";
 import {
   createSessionToken,
@@ -1796,6 +1798,7 @@ export class StagentDaemon {
   async startRealPlaytest(input: {
     contractId: string;
     attachUrl?: string | undefined;
+    expectedHeader?: PreviewIdentityHeader | undefined;
     rootDir?: string | undefined;
     worktreeDir?: string | undefined;
     /** 无业务产物时写一页白话桩（产品壳走通） */
@@ -1808,10 +1811,13 @@ export class StagentDaemon {
     }
     await this.stopRealPlaytest(contractId);
 
-    // 1) 显式外链挂载
+    // 1) 显式外链挂载：必须附带候选身份头并通过真实探测（否则 fail-closed）
     if (input.attachUrl) {
       return this.mountRealPreviewServer(contractId, {
         attachUrl: input.attachUrl,
+        ...(input.expectedHeader
+          ? { expectedHeader: input.expectedHeader }
+          : {}),
       });
     }
 
@@ -1872,6 +1878,10 @@ export class StagentDaemon {
           return payload;
         }
 
+        const identityHeader: PreviewIdentityHeader = input.expectedHeader ?? {
+          name: PREVIEW_IDENTITY_HEADER_NAME,
+          value: contractId,
+        };
         let app: AppPreviewHandle;
         try {
           // W8a / D6: host execution fallback removed; fails closed with E_PREVIEW_CONTAINER_BLOCKED until W8b provides an approved isolated PreviewContainerHost.
@@ -1879,6 +1889,7 @@ export class StagentDaemon {
             contractId,
             worktreeDir,
             port,
+            identityHeader,
           });
         } catch (err) {
           const isBlocked = err instanceof PreviewContainerBlockedError;
@@ -1899,6 +1910,7 @@ export class StagentDaemon {
         }
         const ready = await waitReady(port, {
           getStderr: () => app.stderr(),
+          expectedHeader: identityHeader,
         });
         if (!ready.ready) {
           await stopAppPreview(app);
@@ -1922,6 +1934,7 @@ export class StagentDaemon {
         this.appPreviews.set(contractId, app);
         return this.mountRealPreviewServer(contractId, {
           attachUrl: app.url,
+          expectedHeader: identityHeader,
         });
       }
 
@@ -1958,7 +1971,11 @@ export class StagentDaemon {
 
   private async mountRealPreviewServer(
     contractId: string,
-    options: { rootDir?: string; attachUrl?: string },
+    options: {
+      rootDir?: string;
+      attachUrl?: string;
+      expectedHeader?: PreviewIdentityHeader;
+    },
   ): Promise<RealPlaytestStatusPayload> {
     const server = createRealPreviewServer({
       contractId,
@@ -1966,6 +1983,9 @@ export class StagentDaemon {
       ...(options.attachUrl === undefined
         ? {}
         : { attachUrl: options.attachUrl }),
+      ...(options.expectedHeader === undefined
+        ? {}
+        : { expectedHeader: options.expectedHeader }),
       onStatusChange: (payload) => {
         this.emitRealPlaytestStatus(payload);
       },
@@ -2002,19 +2022,53 @@ export class StagentDaemon {
   ): Promise<RealPlaytestStatusPayload> {
     const id = contractId.trim();
     const app = this.appPreviews.get(id);
+    let cleanupError: unknown = null;
     if (app) {
       try {
         await stopAppPreview(app);
-      } catch {
-        // 回收尽最大努力
+      } catch (err) {
+        cleanupError = err;
+        try {
+          appendDaemonLog(this.repoRoot, {
+            level: "error",
+            kind: "http",
+            requestId: newRequestId(),
+            contractId: id,
+            route: "PREVIEW_STOP",
+            code: "E_PREVIEW_CLEANUP_FAILED",
+            duration_ms: 0,
+            detail: {
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        } catch {
+          // ignore log failure
+        }
+      } finally {
+        this.appPreviews.delete(id);
       }
-      this.appPreviews.delete(id);
     }
     const server = this.realPreviews.get(id);
     const prev = server?.handle;
     if (server) {
       await server.stop();
       this.realPreviews.delete(id);
+    }
+    if (cleanupError) {
+      const payload: RealPlaytestStatusPayload = {
+        contract_id: id,
+        url: prev?.url ?? "",
+        port: prev?.port ?? 0,
+        status: "ERROR",
+        owned: prev?.owned ?? false,
+        message:
+          cleanupError instanceof Error
+            ? cleanupError.message
+            : String(cleanupError),
+        updated_at: new Date().toISOString(),
+      };
+      this.emitRealPlaytestStatus(payload);
+      throw cleanupError;
     }
     const contract = this.orchestrator.getStore().get(id);
     if (contract) {
@@ -3664,6 +3718,19 @@ export class StagentDaemon {
       this.sendJson(res, 405, { error: "Method Not Allowed" });
     } catch (err) {
       if (err instanceof SystemPathForbiddenError) {
+        const violation = {
+          at: new Date().toISOString(),
+          source: "editor" as const,
+          contract_id: url.searchParams.get("contract_id"),
+          path: url.searchParams.get("path") ?? "",
+          reason: err.message,
+        };
+        try {
+          recordViolation(this.repoRoot, violation);
+        } catch {
+          // ignore audit write failure while still denying access
+        }
+        this.broadcast("GATEWAY_VIOLATION", violation);
         this.sendJson(res, 403, {
           error: err.code,
           message: err.message,
@@ -5882,21 +5949,26 @@ export class StagentDaemon {
       });
     }
 
-    // 本地控制台跨端口访问（Vite dev server）所需的 CORS；仅放行回环来源
-    const origin = req.headers.origin;
-    if (origin && isLocalOrigin(origin)) {
-      res.setHeader("Access-Control-Allow-Origin", origin);
-      res.setHeader("Vary", "Origin");
-      res.setHeader(
-        "Access-Control-Allow-Headers",
-        "authorization,content-type",
-      );
-      res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
-    }
-    if (method === "OPTIONS") {
-      res.writeHead(204);
-      res.end();
-      return;
+    // /api/mcp 自行执行严格 CORS allowlist 与 OPTIONS 403；不得被全局环回 CORS/OPTIONS 短路
+    const isMcpRoute =
+      pathname === "/api/mcp" || pathname.startsWith("/api/mcp/");
+    if (!isMcpRoute) {
+      // 本地控制台跨端口访问（Vite dev server）所需的 CORS；仅放行回环来源
+      const origin = req.headers.origin;
+      if (origin && isLocalOrigin(origin)) {
+        res.setHeader("Access-Control-Allow-Origin", origin);
+        res.setHeader("Vary", "Origin");
+        res.setHeader(
+          "Access-Control-Allow-Headers",
+          "authorization,content-type",
+        );
+        res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+      }
+      if (method === "OPTIONS") {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
     }
 
     // AUTH-03：最小化未鉴权存活探针，不暴露 pid/port/repoRoot/currentBranch/activeContracts
@@ -6670,7 +6742,7 @@ export class StagentDaemon {
 
     // TASK-W.8：受管 MCP HTTP 端点（供 Worker 在 --strict-mcp-config 下挂接）
     if (pathname === "/api/mcp" || pathname.startsWith("/api/mcp/")) {
-      if (!this.isMcpAuthorized(req)) {
+      if (method !== "OPTIONS" && !this.isMcpAuthorized(req)) {
         this.sendJson(res, 401, {
           error: "Unauthorized",
           message: "Bearer session or MCP token required",

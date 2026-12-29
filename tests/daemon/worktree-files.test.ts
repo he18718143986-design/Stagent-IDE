@@ -111,4 +111,71 @@ describe("TASK-C.3 编辑器保存的服务端强制校验", () => {
       reason: "合同强禁区",
     });
   });
+
+  it("AUTH-03：禁止直接或经符号链接别名读写 .git / .stagent 并记录读取审计", async () => {
+    repo = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "stagent-a03-sym-")),
+    );
+    fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(repo, ".git", "config"), "GIT_SECRET");
+    fs.symlinkSync(path.join(repo, ".git"), path.join(repo, "git-alias"));
+
+    daemon = createDaemon({
+      repoRoot: repo,
+      startPort: 4220,
+      endPort: 4229,
+      enableCrashRecovery: false,
+    });
+    const { port } = await daemon.start();
+    const token = daemon.getSessionToken()!;
+    fs.symlinkSync(
+      path.join(repo, ".stagent"),
+      path.join(repo, "stagent-alias"),
+    );
+    fs.symlinkSync(
+      path.join(repo, ".stagent", "session-token"),
+      path.join(repo, "token-file-alias"),
+    );
+
+    const base = `http://127.0.0.1:${port}/api/worktree/files`;
+    const h = { authorization: `Bearer ${token}` };
+
+    for (const p of [
+      ".git/config",
+      ".stagent/session-token",
+      "git-alias/config",
+      "stagent-alias/session-token",
+      "token-file-alias",
+    ]) {
+      const r = await fetch(`${base}?path=${encodeURIComponent(p)}`, {
+        headers: h,
+      });
+      expect(r.status).toBe(403);
+      const body = (await r.json()) as { error: string };
+      expect(body.error).toBe("E_SYSTEM_PATH_FORBIDDEN");
+    }
+
+    const logLines = fs
+      .readFileSync(
+        path.join(repo, ".stagent", "audit", "gateway-violations.jsonl"),
+        "utf8",
+      )
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { source: string; path: string });
+    expect(logLines).toHaveLength(5);
+    expect(logLines.map((l) => l.path)).toEqual([
+      ".git/config",
+      ".stagent/session-token",
+      "git-alias/config",
+      "stagent-alias/session-token",
+      "token-file-alias",
+    ]);
+
+    const ctx = { repoRoot: repo, contract: null, worktreePath: null };
+    expect(decideWrite(ctx, "git-alias/config").allowed).toBe(false);
+    expect(decideWrite(ctx, "git-alias/new-file").allowed).toBe(false);
+    expect(decideWrite(ctx, "stagent-alias/session-token").allowed).toBe(false);
+    expect(decideWrite(ctx, "token-file-alias").allowed).toBe(false);
+  });
 });
