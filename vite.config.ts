@@ -1,19 +1,27 @@
-import { defineConfig } from "@lovable.dev/vite-tanstack-config";
+import { defineConfig } from "vite";
+import tailwindcss from "@tailwindcss/vite";
+import viteReact from "@vitejs/plugin-react";
+import tsConfigPaths from "vite-tsconfig-paths";
+import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import { nitro } from "nitro/vite";
 
 export default defineConfig({
-  nitro: {
-    preset: "node-server",
+  server: {
+    host: "0.0.0.0",
+    port: 3000,
+    allowedHosts: true,
   },
-  tanstackStart: {
-    spa: {
-      enabled: true,
-    },
-  },
-  vite: {
-    server: {
-      host: "0.0.0.0",
-      port: 3000,
-      allowedHosts: true,
-    },
-  },
+  plugins: [
+    tailwindcss(),
+    tsConfigPaths({
+      projects: ["./tsconfig.json"],
+    }),
+    tanstackStart({
+      spa: {
+        enabled: true,
+      },
+    }),
+    nitro(),
+    viteReact(),
+  ],
 });
