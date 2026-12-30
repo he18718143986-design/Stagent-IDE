@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { ClientOnly, createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -389,7 +389,17 @@ const COMPILER_STATUS_POLL_INTERVAL_MS = 2_000;
 /** TASK-P1.33：单轮最多读取次数（覆盖 30s 模型超时 + 余量）。 */
 const COMPILER_STATUS_MAX_POLLS = 25;
 
+function ConsoleRoute() {
+  return (
+    <ClientOnly fallback={null}>
+      <Console />
+    </ClientOnly>
+  );
+}
+
 export const Route = createFileRoute("/")({
+  ssr: false,
+  wrapInSuspense: true,
   head: () => ({
     meta: [
       { title: "Stagent — 工作台" },
@@ -400,7 +410,7 @@ export const Route = createFileRoute("/")({
       },
     ],
   }),
-  component: Console,
+  component: ConsoleRoute,
 });
 
 /**
