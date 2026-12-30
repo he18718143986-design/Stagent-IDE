@@ -47,6 +47,8 @@ import { getArchiveRetryTask } from "../pipeline/records-archive";
 import { closeRound } from "../protection/protection-list";
 import { clearCheckpoint } from "../protection/auto-checkpoint";
 import {
+  E_INVALID_CONTRACT_ID,
+  isSafeContractId,
   softwareContractSchema,
   applyContractScopeChange,
   ScopeChangeForbiddenError,
@@ -294,6 +296,13 @@ export async function handleContractRoutes(
       server.sendJson(res, 400, { error: "Invalid URL encoding" });
       return;
     }
+    if (!isSafeContractId(contractId)) {
+      server.sendJson(res, 400, {
+        error: "Invalid contract id",
+        code: E_INVALID_CONTRACT_ID,
+      });
+      return;
+    }
     if (method !== "POST") {
       server.sendJson(res, 405, { error: "Method not allowed" });
       return;
@@ -364,6 +373,13 @@ export async function handleContractRoutes(
       server.sendJson(res, 400, { error: "Invalid URL encoding" });
       return;
     }
+    if (!isSafeContractId(contractId)) {
+      server.sendJson(res, 400, {
+        error: "Invalid contract id",
+        code: E_INVALID_CONTRACT_ID,
+      });
+      return;
+    }
     const contract = store.get(contractId);
     if (!contract) {
       server.sendJson(res, 404, { error: "Contract not found" });
@@ -398,6 +414,13 @@ export async function handleContractRoutes(
       contractId = decodeURIComponent(reworkMatch[1] as string);
     } catch {
       server.sendJson(res, 400, { error: "Invalid URL encoding" });
+      return;
+    }
+    if (!isSafeContractId(contractId)) {
+      server.sendJson(res, 400, {
+        error: "Invalid contract id",
+        code: E_INVALID_CONTRACT_ID,
+      });
       return;
     }
     const sub = reworkMatch[2];
@@ -536,6 +559,13 @@ export async function handleContractRoutes(
       server.sendJson(res, 400, { error: "Invalid URL encoding" });
       return;
     }
+    if (!isSafeContractId(contractId)) {
+      server.sendJson(res, 400, {
+        error: "Invalid contract id",
+        code: E_INVALID_CONTRACT_ID,
+      });
+      return;
+    }
     const contract = store.get(contractId);
     if (!contract) {
       server.sendJson(res, 404, { error: "Contract not found" });
@@ -609,6 +639,13 @@ export async function handleContractRoutes(
           : decodeURIComponent(match[3] as string);
     } catch {
       server.sendJson(res, 400, { error: "Invalid URL encoding" });
+      return;
+    }
+    if (!isSafeContractId(contractId)) {
+      server.sendJson(res, 400, {
+        error: "Invalid contract id",
+        code: E_INVALID_CONTRACT_ID,
+      });
       return;
     }
     const action = match[2];

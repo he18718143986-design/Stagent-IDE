@@ -544,9 +544,42 @@ export const contractCreationModeSchema = z.enum([
 ]);
 export type ContractCreationMode = z.infer<typeof contractCreationModeSchema>;
 
+export const E_INVALID_CONTRACT_ID = "E_INVALID_CONTRACT_ID";
+/** 合同 ID 白名单（与 worktree-manager / gateway-violation-store 保持一致） */
+export const SAFE_CONTRACT_ID_RE = /^[A-Za-z0-9_-]+$/;
+const WINDOWS_RESERVED_CONTRACT_ID_RE =
+  /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+export const MAX_CONTRACT_ID_LENGTH = 128;
+
+export function isSafeContractId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length >= 1 &&
+    value.length <= MAX_CONTRACT_ID_LENGTH &&
+    SAFE_CONTRACT_ID_RE.test(value) &&
+    !WINDOWS_RESERVED_CONTRACT_ID_RE.test(value)
+  );
+}
+
+export const contractIdSchema = z
+  .string()
+  .min(1, "contract_id must not be empty")
+  .max(
+    MAX_CONTRACT_ID_LENGTH,
+    `contract_id must be <= ${MAX_CONTRACT_ID_LENGTH} chars`,
+  )
+  .regex(
+    SAFE_CONTRACT_ID_RE,
+    "contract_id may only contain ASCII letters, digits, hyphens, and underscores",
+  )
+  .refine(
+    (id) => !WINDOWS_RESERVED_CONTRACT_ID_RE.test(id),
+    "contract_id must not be a reserved device name",
+  );
+
 export const softwareContractSchema = z
   .object({
-    contract_id: z.string().min(1),
+    contract_id: contractIdSchema,
     /** 双版本白名单：存量 1.2.0 继续可解析，新合同签发 1.3.0 */
     schema_version: contractSchemaVersionSchema,
     contract_revision: z.number().int().min(1),

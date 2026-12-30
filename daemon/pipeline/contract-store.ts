@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  E_INVALID_CONTRACT_ID,
   contractCreationModeSchema,
+  isSafeContractId,
   softwareContractSchema,
   type ApprovalStatus,
   type LifecycleState,
@@ -22,6 +24,18 @@ import {
 
 export const E_SCHEME_BINDING_IMMUTABLE = "E_SCHEME_BINDING_IMMUTABLE";
 export const E_CREATION_MODE_IMMUTABLE = "E_CREATION_MODE_IMMUTABLE";
+export { E_INVALID_CONTRACT_ID };
+
+/**
+ * I-01 / F-01：Contract ID 路径边界校验失败（拒绝穿越、分隔符、绝对路径、编码分隔符与符号链接逃逸）。
+ */
+export class InvalidContractIdError extends Error {
+  readonly code: typeof E_INVALID_CONTRACT_ID = E_INVALID_CONTRACT_ID;
+  constructor(message: string) {
+    super(`[${E_INVALID_CONTRACT_ID}] ${message}`);
+    this.name = "InvalidContractIdError";
+  }
+}
 
 /**
  * TASK-P1.31：`creation_mode` 签署后写一次锁定——已写入的值不得改写或删除；
@@ -102,7 +116,54 @@ export class ContractStore {
   }
 
   filePath(contractId: string): string {
-    return path.join(this.contractsDir, `${contractId}.json`);
+    if (!isSafeContractId(contractId)) {
+      throw new InvalidContractIdError(
+        `Invalid contract_id '${String(contractId)}': must match /^[A-Za-z0-9_-]+$/ (1..128 chars) and not be reserved.`,
+      );
+    }
+    const baseDir = path.resolve(this.contractsDir);
+    const filename = `${contractId}.json`;
+    const targetPath = path.resolve(baseDir, filename);
+    const rel = path.relative(baseDir, targetPath);
+    if (
+      rel !== filename ||
+      path.isAbsolute(rel) ||
+      rel.startsWith("..") ||
+      !targetPath.startsWith(`${baseDir}${path.sep}`)
+    ) {
+      throw new InvalidContractIdError(
+        `contract_id '${contractId}' resolves outside contracts directory.`,
+      );
+    }
+    // 符号链接防御：若目标已存在且为符号链接，或 realpath 逃出 contractsDir，一律拒绝
+    let exists = false;
+    try {
+      const lstat = fs.lstatSync(targetPath);
+      exists = true;
+      if (lstat.isSymbolicLink()) {
+        throw new InvalidContractIdError(
+          `contract file for '${contractId}' must not be a symbolic link.`,
+        );
+      }
+    } catch (err) {
+      if (err instanceof InvalidContractIdError) throw err;
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code && code !== "ENOENT") {
+        throw new InvalidContractIdError(
+          `Unable to inspect contract path for '${contractId}': ${code}`,
+        );
+      }
+    }
+    if (exists && fs.existsSync(baseDir)) {
+      const realBase = fs.realpathSync(baseDir);
+      const realTarget = fs.realpathSync(targetPath);
+      if (!realTarget.startsWith(`${realBase}${path.sep}`)) {
+        throw new InvalidContractIdError(
+          `contract file realpath for '${contractId}' escapes contracts directory.`,
+        );
+      }
+    }
+    return targetPath;
   }
 
   save(contract: SoftwareContract): SoftwareContract {
