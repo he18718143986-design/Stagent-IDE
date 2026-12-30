@@ -12,6 +12,24 @@ import {
   type DemoAsset,
   type GeneratedDemo,
 } from "./types";
+import {
+  buildStudioManagerDemo,
+  isStudioManagerIntent,
+} from "./studio-manager-demo";
+import {
+  buildPersonalTasksDemo,
+  isPersonalTasksIntent,
+} from "./personal-tasks-demo";
+import { buildSmallShopDemo, isSmallShopIntent } from "./small-shop-demo";
+
+export {
+  buildStudioManagerDemo,
+  isStudioManagerIntent,
+  buildPersonalTasksDemo,
+  isPersonalTasksIntent,
+  buildSmallShopDemo,
+  isSmallShopIntent,
+};
 
 /**
  * TASK-S.4 / 架构 §4.4：Demo 静态原型生成器。
@@ -240,6 +258,23 @@ function renderAppJs(digest: RequirementsDigest): string {
 
 /** 由需求文档生成一份纯静态、可预览的原型资源集合 */
 export function buildDemoFromRequirements(markdown: string): GeneratedDemo {
+  if (isSmallShopIntent(markdown)) {
+    const demo = buildSmallShopDemo("小型商家库存与销售管理（小店经营管家）");
+    for (const asset of demo.assets) assertAssetSize(asset);
+    return demo;
+  }
+  if (isPersonalTasksIntent(markdown)) {
+    const demo = buildPersonalTasksDemo(
+      "个人事务与提醒管理（日程与待办小助手）",
+    );
+    for (const asset of demo.assets) assertAssetSize(asset);
+    return demo;
+  }
+  if (isStudioManagerIntent(markdown)) {
+    const demo = buildStudioManagerDemo("工作室经营管理系统（Studio Manager）");
+    for (const asset of demo.assets) assertAssetSize(asset);
+    return demo;
+  }
   const digest = digestRequirements(markdown);
   const assets: DemoAsset[] = [
     { path: DEMO_ENTRY, content: renderIndexHtml(digest) },

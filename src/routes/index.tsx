@@ -1241,13 +1241,13 @@ function Console() {
     setError(null);
     try {
       const health = await fetchHealth(conn);
-      setConnected(health.status === "ok");
       if (conn.token) {
         const status = await fetchDaemonStatus(conn);
         setDaemonPort(status.port);
         setRepoRoot(status.repoRoot);
         setCurrentBranch(status.currentBranch || "main");
       }
+      setConnected(health.status === "ok");
       const listed = await listContracts(conn);
       setContracts(listed);
       setSelectedId((prev) => pickDefaultContractId(listed, prev));
@@ -4285,6 +4285,7 @@ function Console() {
               modelKeySlot={
                 <ModelKeyPanel
                   conn={conn}
+                  connected={connected}
                   settings={settings}
                   onSaved={(next) => setSettings(next)}
                 />
@@ -4832,43 +4833,116 @@ export function DirtyWorktreeConfirmDialog({
 
 export function ModelKeyPanel({
   conn,
+  connected = true,
   settings,
   onSaved,
 }: {
   conn: DaemonConnection;
+  connected?: boolean;
   settings: ModelSettings | null;
   onSaved: (next: ModelSettings) => void;
 }) {
   const [apiKey, setApiKey] = useState("");
-  const [model, setModel] = useState(settings?.model ?? "deepseek-chat");
+  const [model, setModel] = useState(
+    settings?.configured || settings?.provider
+      ? (settings?.model ?? "deepseek-chat")
+      : "deepseek-chat",
+  );
   const [provider, setProvider] = useState(settings?.provider ?? "deepseek");
-  const [baseURL, setBaseURL] = useState(settings?.baseURL ?? "");
+  const [baseURL, setBaseURL] = useState(
+    settings?.baseURL ??
+      ((settings?.provider ?? "deepseek") === "deepseek"
+        ? "https://api.deepseek.com/v1"
+        : ""),
+  );
+  const [fieldsDirty, setFieldsDirty] = useState(false);
   const [state, setState] = useState<"idle" | "saving" | "saved" | "error">(
     "idle",
   );
   const [message, setMessage] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!settings || fieldsDirty) return;
+    if (settings.provider) setProvider(settings.provider);
+    if (settings.configured || settings.provider) {
+      if (settings.model) setModel(settings.model);
+    }
+    if (settings.baseURL) setBaseURL(settings.baseURL);
+  }, [settings, fieldsDirty]);
+
+  const formatSaveError = (err: unknown): string => {
+    const raw = (err as Error)?.message ?? String(err);
+    if (/401|unauthorized/i.test(raw)) {
+      return "后台拒绝了当前会话凭证（401），请先在下方「高级 → 后台连接」重新核对会话凭证。";
+    }
+    if (/failed to fetch|network|refused/i.test(raw)) {
+      return "无法连接本机后台服务，请先在下方「高级 → 后台连接」确认后台已启动。";
+    }
+    if (/api_key is required/i.test(raw)) {
+      return "模型钥匙至少需要 8 个字符。";
+    }
+    return raw;
+  };
+
+  const ready = settings?.configured === true;
+  const trimmedKey = apiKey.trim();
+  const keyHasNonAscii = /[^\x20-\x7E]/.test(trimmedKey);
+  const invalidCustomBaseUrl =
+    provider === "custom" && !/^https?:\/\//i.test(baseURL.trim());
+  const saveDisabled =
+    state === "saving" ||
+    !connected ||
+    trimmedKey.length < 8 ||
+    keyHasNonAscii ||
+    invalidCustomBaseUrl;
+  const saveDisabledReason =
+    state === "saving"
+      ? null
+      : !connected
+        ? "当前未连接本机后台服务，请先在下方「高级 → 后台连接」连上后台。"
+        : keyHasNonAscii
+          ? "模型钥匙里混入了中文或全角符号，请重新复制纯英文/数字钥匙。"
+          : invalidCustomBaseUrl
+            ? "自定义供应商需填写以 http:// 或 https:// 开头的 Base URL，暂无法保存。"
+            : trimmedKey.length > 0 && trimmedKey.length < 8
+              ? `当前钥匙只有 ${trimmedKey.length} 个字符（去掉首尾空格后需至少 8 位），暂无法保存。`
+              : trimmedKey.length === 0 && !ready
+                ? "先粘贴至少 8 位的模型钥匙，才能点击「保存」。"
+                : null;
+  const saveButtonTitle =
+    saveDisabledReason ??
+    (ready && trimmedKey.length === 0
+      ? "输入至少 8 位的新钥匙后可覆盖保存"
+      : undefined);
+
   const save = async () => {
+    if (saveDisabled) return;
     setState("saving");
     setMessage(null);
     try {
-      const next = await saveOpenAiKey(conn, apiKey.trim(), model.trim(), {
+      const next = await saveOpenAiKey(conn, trimmedKey, model.trim(), {
         provider,
         ...(baseURL.trim() ? { baseURL: baseURL.trim() } : {}),
       });
       onSaved(next);
       setApiKey("");
+      setFieldsDirty(false);
       setState("saved");
       setMessage(
         "已就绪。钥匙只留在本机这次运行里，不会写进项目、也不会在聊天里显示。回到右侧点「新会话」即可用真助手。",
       );
     } catch (err) {
       setState("error");
-      setMessage((err as Error).message);
+      setMessage(formatSaveError(err));
     }
   };
 
-  const ready = settings?.configured === true;
+  const clearTransientFeedback = () => {
+    if (state === "error" || state === "saved") {
+      setState("idle");
+      setMessage(null);
+    }
+  };
 
   return (
     <section
@@ -4883,14 +4957,23 @@ export function ModelKeyPanel({
         <li>选择供应商并确认模型名；自定义供应商需填写 Base URL</li>
         <li>点「保存」→ 状态变成「已就绪」，再回右侧开新会话</li>
       </ol>
-      <div className="grid grid-cols-[5rem_1fr] items-center gap-2">
+      <form
+        className="grid grid-cols-[5rem_1fr] items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
         <span className="text-muted-foreground">模型钥匙</span>
         <input
           aria-label="模型钥匙"
           type="password"
           autoComplete="off"
           value={apiKey}
-          onChange={(e) => setApiKey(e.target.value)}
+          onChange={(e) => {
+            setApiKey(e.target.value);
+            clearTransientFeedback();
+          }}
           placeholder={ready ? "已就绪（重新输入可覆盖）" : "粘贴你的钥匙…"}
           className="w-full max-w-sm rounded border border-border bg-background px-2 py-1 outline-none"
         />
@@ -4903,13 +4986,23 @@ export function ModelKeyPanel({
           value={provider}
           onChange={(e) => {
             const nextProvider = e.target.value;
+            setFieldsDirty(true);
             setProvider(nextProvider);
+            clearTransientFeedback();
             if (nextProvider === "deepseek") {
               setBaseURL("https://api.deepseek.com/v1");
-              setModel((current) => current || "deepseek-chat");
+              setModel((current) =>
+                !current || current === "gpt-4o-mini"
+                  ? "deepseek-chat"
+                  : current,
+              );
             } else if (nextProvider === "openai") {
               setBaseURL("https://api.openai.com/v1");
-              setModel((current) => current || "gpt-4o-mini");
+              setModel((current) =>
+                !current || current === "deepseek-chat"
+                  ? "gpt-4o-mini"
+                  : current,
+              );
             } else {
               setBaseURL("");
             }
@@ -4930,7 +5023,11 @@ export function ModelKeyPanel({
               data-testid="model-base-url"
               type="url"
               value={baseURL}
-              onChange={(e) => setBaseURL(e.target.value)}
+              onChange={(e) => {
+                setFieldsDirty(true);
+                setBaseURL(e.target.value);
+                clearTransientFeedback();
+              }}
               placeholder="https://example.com/v1"
               className="w-full max-w-sm rounded border border-border bg-background px-2 py-1 outline-none"
             />
@@ -4942,23 +5039,34 @@ export function ModelKeyPanel({
             aria-label="模型名称"
             data-testid="model-name"
             value={model}
-            onChange={(e) => setModel(e.target.value)}
+            placeholder={
+              provider === "openai" ? "gpt-4o-mini" : "deepseek-chat"
+            }
+            onChange={(e) => {
+              setFieldsDirty(true);
+              setModel(e.target.value);
+              clearTransientFeedback();
+            }}
             className="w-48 max-w-full rounded border border-border bg-background px-2 py-1 outline-none"
           />
           <button
-            type="button"
-            onClick={() => void save()}
-            disabled={
-              state === "saving" ||
-              apiKey.trim().length < 8 ||
-              (provider === "custom" && !/^https?:\/\//i.test(baseURL.trim()))
-            }
+            type="submit"
+            disabled={saveDisabled}
+            title={saveButtonTitle}
             className="rounded bg-primary px-3 py-1 text-primary-foreground disabled:opacity-40"
           >
             {state === "saving" ? "保存中…" : "保存"}
           </button>
         </div>
-      </div>
+      </form>
+      {saveDisabledReason ? (
+        <p
+          data-testid="model-key-disabled-hint"
+          className="text-amber-800 dark:text-amber-300"
+        >
+          无法保存：{saveDisabledReason}
+        </p>
+      ) : null}
       <p
         data-testid="model-key-status"
         className={
@@ -4974,8 +5082,12 @@ export function ModelKeyPanel({
       </p>
       {message && (
         <p
+          data-testid="model-key-feedback"
+          role={state === "error" ? "alert" : "status"}
           className={
-            state === "error" ? "text-destructive" : "text-emerald-700"
+            state === "error"
+              ? "text-destructive"
+              : "text-emerald-700 dark:text-emerald-400"
           }
         >
           {message}

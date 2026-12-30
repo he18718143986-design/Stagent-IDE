@@ -13,6 +13,9 @@ import {
 } from "lucide-react";
 import type { DaemonConnection } from "@/lib/daemon-api";
 import {
+  fetchDaemonStatus,
+  fetchHealth,
+  normalizeBaseUrl,
   normalizeSessionToken,
   fetchVaultNames,
   putVaultSecret,
@@ -188,18 +191,62 @@ function VaultSecretsPanel({
     }
   };
 
+  const trimmedName = name.trim();
+  const validName = /^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmedName);
+  const vaultMissing: string[] = [];
+  if (trimmedName.length === 0) {
+    vaultMissing.push("填写变量名");
+  } else if (!validName) {
+    vaultMissing.push(
+      "使用合法变量名（仅支持英文字母、数字和下划线，且不能以数字开头，如 DEPLOY_TOKEN）",
+    );
+  }
+  if (value.length < 8) {
+    vaultMissing.push(
+      value.length === 0
+        ? "输入至少 8 个字符的密钥值"
+        : `将密钥值补足至 8 个字符（当前 ${value.length} 位）`,
+    );
+  }
+  const vaultDisabled = busy || !connected || vaultMissing.length > 0;
+  const vaultDisabledReason = busy
+    ? null
+    : !connected
+      ? "当前未连接本机后台服务，暂无法保存。"
+      : vaultMissing.length > 0
+        ? `请先${vaultMissing.join("，并")}。`
+        : null;
+
   return (
     <div data-testid="settings-vault-panel" className="space-y-2">
+      <p
+        data-testid="vault-not-model-key-notice"
+        className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200"
+      >
+        这里<strong>不是</strong>填 AI 模型 Key 的地方——AI 对话和写代码用的 Key
+        请填在上方「模型钥匙」；这里仅存放发布与外网摄取用的保密变量，不会传给
+        AI 模型。
+      </p>
       <p className="opacity-70">
         发布与外网摄取用的密钥只存在本机保险库。聊天里不要贴密钥；这里保存后也不会回显。
         {backend ? `（后端：${backend}）` : ""}
       </p>
-      <div className="flex flex-wrap items-center gap-2">
+      <form
+        className="flex flex-wrap items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!vaultDisabled) void save();
+        }}
+      >
         <input
           data-testid="vault-secret-name"
           aria-label="密钥变量名"
           value={name}
-          onChange={(e) => setName(e.target.value)}
+          onChange={(e) => {
+            setName(e.target.value);
+            if (err) setErr(null);
+            if (message) setMessage(null);
+          }}
           placeholder="变量名，如 DEPLOY_TOKEN"
           className="w-52 max-w-full rounded border border-border bg-background px-2 py-1 outline-none"
         />
@@ -209,22 +256,32 @@ function VaultSecretsPanel({
           type="password"
           autoComplete="off"
           value={value}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => {
+            setValue(e.target.value);
+            if (err) setErr(null);
+            if (message) setMessage(null);
+          }}
           placeholder="密钥值（至少 8 个字符）"
           className="w-56 rounded border border-border bg-background px-2 py-1 outline-none"
         />
         <button
-          type="button"
+          type="submit"
           data-testid="vault-secret-save"
-          disabled={
-            busy || !connected || name.trim().length === 0 || value.length < 8
-          }
-          onClick={() => void save()}
+          disabled={vaultDisabled}
+          title={vaultDisabledReason ?? undefined}
           className="rounded bg-primary px-2 py-1 text-primary-foreground disabled:opacity-40"
         >
           {busy ? "保存中…" : "保存"}
         </button>
-      </div>
+      </form>
+      {vaultDisabledReason ? (
+        <p
+          data-testid="vault-secret-disabled-hint"
+          className="text-[11px] text-amber-800 dark:text-amber-300"
+        >
+          无法保存：{vaultDisabledReason}
+        </p>
+      ) : null}
       {names.length === 0 ? (
         <p className="opacity-60" data-testid="vault-secret-empty">
           还没有保存任何密钥。
@@ -325,6 +382,10 @@ export function SettingsTab({
 }: SettingsTabProps) {
   const [draft, setDraft] = useState(conn);
   const [adapterId, setAdapterId] = useState("");
+  const [connSaveState, setConnSaveState] = useState<
+    "idle" | "checking" | "ok" | "error"
+  >("idle");
+  const [connFeedback, setConnFeedback] = useState<string | null>(null);
   // 外部连接被换掉（例如 Token 从 URL fragment 注入）时同步草稿
   useEffect(() => setDraft(conn), [conn]);
 
@@ -369,9 +430,68 @@ export function SettingsTab({
    * `String contains non ISO-8859-1 code point`——请求根本发不出去，
    * 而错误里看不出是 Token 脏了。这里提前在输入框下面把人话讲清楚。
    */
-  const tokenHasNonAscii = /[^\x20-\x7E]/.test(
-    normalizeSessionToken(draft.token),
-  );
+  const normalizedDraftToken = normalizeSessionToken(draft.token);
+  const tokenHasNonAscii = /[^\x20-\x7E]/.test(normalizedDraftToken);
+  const trimmedDraftUrl = draft.baseUrl.trim();
+  const baseUrlValid = (() => {
+    if (!/^https?:\/\//i.test(trimmedDraftUrl)) return false;
+    try {
+      const parsed = new URL(trimmedDraftUrl);
+      return parsed.protocol === "http:" || parsed.protocol === "https:";
+    } catch {
+      return false;
+    }
+  })();
+  const applyConnDisabled = !dirty || !baseUrlValid || tokenHasNonAscii;
+  const applyConnDisabledReason = !dirty
+    ? null
+    : !baseUrlValid
+      ? "请填写以 http:// 或 https:// 开头的有效后台地址（例如 http://127.0.0.1:3001）。"
+      : tokenHasNonAscii
+        ? "会话凭证含中文或全角符号，暂无法保存。"
+        : null;
+  const handleApplyConnection = async () => {
+    if (applyConnDisabled || connSaveState === "checking") return;
+    const nextConn: DaemonConnection = {
+      baseUrl: normalizeBaseUrl(draft.baseUrl),
+      token: normalizedDraftToken,
+    };
+    setConnSaveState("checking");
+    setConnFeedback("正在验证连接凭证…");
+    onConnChange(nextConn);
+    try {
+      const health = await fetchHealth(nextConn);
+      if (health.status !== "ok") {
+        setConnSaveState("error");
+        setConnFeedback("凭证已保存，但后台服务状态异常，请检查本机服务。");
+        return;
+      }
+      if (!nextConn.token) {
+        setConnSaveState("ok");
+        setConnFeedback(
+          "已保存后台地址（未填会话凭证，部分受保护接口需补填）。",
+        );
+        return;
+      }
+      const status = await fetchDaemonStatus(nextConn);
+      setConnSaveState("ok");
+      setConnFeedback(`已保存并成功连接后台服务（端口 ${status.port}）。`);
+    } catch (err) {
+      const raw = (err as Error)?.message ?? String(err);
+      setConnSaveState("error");
+      if (/401|unauthorized/i.test(raw)) {
+        setConnFeedback(
+          "连接凭证已保存，但后台拒绝了会话凭证（401）。请重新核对 .stagent/session-token 的内容。",
+        );
+      } else if (/failed to fetch|network|refused/i.test(raw)) {
+        setConnFeedback(
+          "连接凭证已保存，但暂时无法连上该后台地址。请确认本机后台服务已启动且端口正确。",
+        );
+      } else {
+        setConnFeedback(`连接凭证已保存，但连接失败：${raw}`);
+      }
+    }
+  };
 
   return (
     <div
@@ -435,60 +555,100 @@ export function SettingsTab({
             icon={<Plug className="h-4 w-4" />}
             testId="settings-connection"
           >
-            <Row label="地址">
-              <input
-                data-testid="daemon-url"
-                aria-label="后台服务地址"
-                value={draft.baseUrl}
-                onChange={(e) =>
-                  setDraft({ ...draft, baseUrl: e.target.value })
-                }
-                className="w-full rounded border border-border bg-background px-2 py-1 outline-none"
-              />
-            </Row>
-            <Row label="会话凭证">
-              <input
-                data-testid="session-token"
-                aria-label="会话凭证"
-                type="password"
-                value={draft.token}
-                // 边输边归一：换行/全角空格/零宽字符/多余的 "Bearer " 前缀立刻消失，
-                // 输入框里显示什么，发出去的就是什么
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    token: normalizeSessionToken(e.target.value),
-                  })
-                }
-                placeholder=".stagent/session-token"
-                className="w-full rounded border border-border bg-background px-2 py-1 outline-none"
-              />
-              {tokenHasNonAscii ? (
-                <span
-                  data-testid="token-non-ascii-warning"
-                  role="alert"
-                  className="mt-1 block text-[11px] text-destructive"
+            <form
+              className="space-y-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleApplyConnection();
+              }}
+            >
+              <Row label="地址">
+                <input
+                  data-testid="daemon-url"
+                  aria-label="后台服务地址"
+                  value={draft.baseUrl}
+                  onChange={(e) => {
+                    setDraft({ ...draft, baseUrl: e.target.value });
+                    if (connSaveState !== "idle") {
+                      setConnSaveState("idle");
+                      setConnFeedback(null);
+                    }
+                  }}
+                  placeholder="http://127.0.0.1:3001"
+                  className="w-full rounded border border-border bg-background px-2 py-1 outline-none"
+                />
+              </Row>
+              <Row label="会话凭证">
+                <input
+                  data-testid="session-token"
+                  aria-label="会话凭证"
+                  type="password"
+                  value={draft.token}
+                  // 边输边归一：换行/全角空格/零宽字符/多余的 "Bearer " 前缀立刻消失，
+                  // 输入框里显示什么，发出去的就是什么
+                  onChange={(e) => {
+                    setDraft({
+                      ...draft,
+                      token: normalizeSessionToken(e.target.value),
+                    });
+                    if (connSaveState !== "idle") {
+                      setConnSaveState("idle");
+                      setConnFeedback(null);
+                    }
+                  }}
+                  placeholder=".stagent/session-token"
+                  className="w-full rounded border border-border bg-background px-2 py-1 outline-none"
+                />
+                {tokenHasNonAscii ? (
+                  <span
+                    data-testid="token-non-ascii-warning"
+                    role="alert"
+                    className="mt-1 block text-[11px] text-destructive"
+                  >
+                    这一段里有中文或全角符号，浏览器不允许写进请求头（会直接报
+                    non ISO-8859-1）。请重新复制 .stagent/session-token
+                    的内容——只要那一串十六进制，不要带注释、说明或换行。
+                  </span>
+                ) : null}
+              </Row>
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  data-testid="apply-connection"
+                  disabled={applyConnDisabled}
+                  title={applyConnDisabledReason ?? undefined}
+                  className="rounded border border-border px-2 py-1 hover:bg-accent disabled:opacity-50"
                 >
-                  这一段里有中文或全角符号，浏览器不允许写进请求头（会直接报 non
-                  ISO-8859-1）。请重新复制 .stagent/session-token
-                  的内容——只要那一串十六进制，不要带注释、说明或换行。
+                  应用
+                </button>
+                <span className="opacity-60">
+                  会话凭证也可通过启动地址注入，页面读完即从地址栏抹除。
                 </span>
+              </div>
+              {applyConnDisabledReason ? (
+                <p
+                  data-testid="apply-connection-disabled-hint"
+                  className="text-[11px] text-amber-800 dark:text-amber-300"
+                >
+                  无法应用：{applyConnDisabledReason}
+                </p>
               ) : null}
-            </Row>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                data-testid="apply-connection"
-                disabled={!dirty}
-                onClick={() => onConnChange(draft)}
-                className="rounded border border-border px-2 py-1 hover:bg-accent disabled:opacity-50"
-              >
-                应用
-              </button>
-              <span className="opacity-60">
-                会话凭证也可通过启动地址注入，页面读完即从地址栏抹除。
-              </span>
-            </div>
+              {connFeedback ? (
+                <p
+                  data-testid="apply-connection-feedback"
+                  role={connSaveState === "error" ? "alert" : "status"}
+                  className={
+                    connSaveState === "ok"
+                      ? "text-[11px] text-emerald-700 dark:text-emerald-400"
+                      : connSaveState === "error"
+                        ? "text-[11px] text-destructive"
+                        : "text-[11px] text-muted-foreground"
+                  }
+                >
+                  {connFeedback}
+                </p>
+              ) : null}
+            </form>
           </Section>
 
           <Section

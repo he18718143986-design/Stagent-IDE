@@ -17,6 +17,8 @@ export interface ProjectWelcomePageProps {
   welcomeVariant?: CommandWelcomeVariant | undefined;
   onNewRequirement?: (() => void) | undefined;
   onOpenSupervisor: () => void;
+  daemonConnected?: boolean | undefined;
+  onOpenSettings?: (() => void) | undefined;
 }
 
 export function ProjectWelcomePage({
@@ -27,6 +29,8 @@ export function ProjectWelcomePage({
   welcomeVariant = "speak_right",
   onNewRequirement,
   onOpenSupervisor,
+  daemonConnected = false,
+  onOpenSettings,
 }: ProjectWelcomePageProps) {
   return (
     <div
@@ -41,6 +45,8 @@ export function ProjectWelcomePage({
         }
         onOpenSupervisor={onOpenSupervisor}
         welcomeVariant={welcomeVariant}
+        daemonConnected={daemonConnected}
+        onOpenSettings={onOpenSettings}
         compact
       />
       <OpenProjectEntry

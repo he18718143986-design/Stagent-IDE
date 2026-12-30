@@ -353,7 +353,59 @@ const MODULE_HINTS: { re: RegExp; label: string }[] = [
   { re: /报表|月度|报告/, label: "月度报表" },
   { re: /登录|账号|权限|用户/, label: "账号与权限" },
   { re: /看板|仪表|dashboard/i, label: "总览看板" },
+  { re: /客户|顾客|联系人|回头客/, label: "客户管理" },
+  { re: /订单|做东西|接单|单子|交付|定制/, label: "订单管理" },
+  {
+    re: /定金|尾款|付款|收款|欠款|未付|没付|分期|已收|结账/,
+    label: "收款与定金尾款",
+  },
+  {
+    re: /赚了多少|赚多少|收入|营收|营业额|统计|汇总|这个月|本月/,
+    label: "经营统计",
+  },
+  { re: /忘记|漏|催款|催单|待办/, label: "待处理与未收提醒" },
+  { re: /商品|货品|sku|进货|补货|库存|售罄|缺货/i, label: "商品与库存" },
+  { re: /卖出|销售|收银|结账|销量|成交|退单|扣库存/, label: "销售记账" },
+  { re: /任务|事项|待办|日程|安排/, label: "今日待办与分类" },
+  { re: /逾期|截止|到期|重复提醒|每天|每周|每月/, label: "到期与重复提醒" },
+  { re: /等回复|等对方|跟进|回复/, label: "等待回复跟踪" },
 ];
+
+const SHOP_INTENT_RE =
+  /小店|零售|便利店|杂货|商铺|门店|库存|补货|进货|缺货|售罄|卖出去|卖货|商品.{0,8}(库存|价格|销售|进货)|收银|毛利|热销/i;
+
+const PERSONAL_TASKS_INTENT_RE =
+  /个人事务|日常事务|待办|待办清单|任务清单|要做的事|忘记要做|等.{0,4}回复|到期提醒|重复提醒|逾期|每天提醒|每周提醒|日程管理|备忘录/i;
+
+const STUDIO_INTENT_RE =
+  /工作室|个体|接单|做东西|定制|定金|尾款|没付款|未付款|微信.{0,8}excel|excel.{0,8}微信|赚了多少钱|打开就能用/i;
+
+function isShopCorpus(text: string): boolean {
+  if (SHOP_INTENT_RE.test(text)) return true;
+  return /商品|货品/.test(text) && /库存|销量|卖出|进货|补货/.test(text);
+}
+
+function isPersonalTasksCorpus(text: string): boolean {
+  if (isShopCorpus(text)) return false;
+  if (PERSONAL_TASKS_INTENT_RE.test(text)) return true;
+  return /任务|事情/.test(text) && /提醒|到期|逾期|回复/.test(text);
+}
+
+function isStudioManagementCorpus(text: string): boolean {
+  if (isShopCorpus(text) || isPersonalTasksCorpus(text)) return false;
+  return (
+    STUDIO_INTENT_RE.test(text) ||
+    (/客户|顾客/.test(text) && /定金|付款|收款|订单|尾款/.test(text))
+  );
+}
+
+function isEverydayDomainCorpus(text: string): boolean {
+  return (
+    isShopCorpus(text) ||
+    isPersonalTasksCorpus(text) ||
+    isStudioManagementCorpus(text)
+  );
+}
 
 /** 寒暄/无效输入：不算业务轮次 */
 const SMALLTALK_RE =
@@ -361,7 +413,7 @@ const SMALLTALK_RE =
 
 /** 含业务属性的实质陈述 */
 const BUSINESS_ATTR_RE =
-  /进度|财务|预算|预警|报表|模块|流程|用户|权限|数据|假数据|真库|界面|文案|受众|客户|员工|桌面|软件|功能|验收|告警|匹配|管控|看板|登录/;
+  /进度|财务|预算|预警|报表|模块|流程|用户|权限|数据|假数据|真库|界面|文案|受众|客户|顾客|员工|桌面|软件|功能|验收|告警|匹配|管控|看板|登录|工作室|订单|定金|尾款|付款|收款|欠款|微信|excel|赚|收入|记账|管起来|打开就能用|小店|商品|库存|补货|进货|销售|卖出|收银|缺货|毛利|热销|待办|任务|事项|提醒|逾期|截止|到期|重复|等回复|日程|备忘/i;
 
 function newSchemeId(): string {
   return `scheme-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -393,17 +445,83 @@ export function emptySchemeDraft(partial?: Partial<SchemeDraft>): SchemeDraft {
 }
 
 function extractModules(text: string): string[] {
+  const shop = isShopCorpus(text);
+  const tasks = isPersonalTasksCorpus(text);
+  const studio = isStudioManagementCorpus(text);
+  const everyday = shop || tasks || studio;
   const found: string[] = [];
   for (const h of MODULE_HINTS) {
+    if (everyday && h.label === "预警中心") continue;
+    if (shop && h.label === "收款与定金尾款") continue;
+    if (tasks && h.label === "待处理与未收提醒") continue;
     if (h.re.test(text) && !found.includes(h.label)) found.push(h.label);
+  }
+  if (shop) {
+    const coreShop = [
+      "工作台",
+      "商品与库存",
+      "销售记账",
+      "补货与进货清单",
+      "经营统计",
+    ];
+    for (const label of coreShop) {
+      if (!found.includes(label)) found.push(label);
+    }
+    return found.slice(0, 8);
+  }
+  if (tasks) {
+    const coreTasks = [
+      "今日总览",
+      "今日待办与分类",
+      "到期与重复提醒",
+      "等待回复跟踪",
+      "搜索与筛选",
+    ];
+    for (const label of coreTasks) {
+      if (!found.includes(label)) found.push(label);
+    }
+    return found.slice(0, 8);
+  }
+  if (studio) {
+    const coreStudio = [
+      "工作台",
+      "客户管理",
+      "订单管理",
+      "收款与定金尾款",
+      "经营统计",
+    ];
+    for (const label of coreStudio) {
+      if (!found.includes(label)) found.push(label);
+    }
+    return found.slice(0, 8);
   }
   if (found.length === 0 && text.trim().length >= 8) {
     found.push("核心业务模块");
   }
-  if (found.length > 0 && !found.includes("桌面端壳")) {
+  if (
+    found.length > 0 &&
+    !found.includes("桌面端壳") &&
+    !/打开就能用|浏览器|网页|手机/.test(text)
+  ) {
     found.push("桌面端壳");
   }
   return found.slice(0, 8);
+}
+
+function inferSchemeTitle(text: string): string {
+  const t = text.trim();
+  if (!t) return "未命名方案";
+  if (isShopCorpus(t)) {
+    return "小型商家库存与销售管理（小店经营管家）";
+  }
+  if (isPersonalTasksCorpus(t)) {
+    return "个人事务与提醒管理（日程与待办小助手）";
+  }
+  if (isStudioManagementCorpus(t)) {
+    return "工作室经营管理系统（Studio Manager）";
+  }
+  const firstClause = t.split(/[。！？\n]/)[0]?.trim() ?? t;
+  return firstClause.length > 40 ? `${firstClause.slice(0, 40)}…` : firstClause;
 }
 
 function buildMermaidArchitecture(title: string, modules: string[]): string {
@@ -446,7 +564,132 @@ function buildMermaidMindmap(title: string, modules: string[]): string {
   return lines.join("\n");
 }
 
-function defaultDecisions(modules: string[]): SchemeDecision[] {
+function defaultDecisions(modules: string[], corpus = ""): SchemeDecision[] {
+  if (isShopCorpus(corpus)) {
+    return [
+      {
+        id: "dec_audience",
+        label: "平时谁来记账看库存？",
+        recommended: "主要我自己或家人打开浏览器直接用",
+        alternatives: ["以后可能需要多店员分权限"],
+        confirmed: false,
+        source: "ai_default",
+      },
+      {
+        id: "dec_stock_guard",
+        label: "库存不够时怎么处理？",
+        recommended: "严格拦截超卖和零库存销售，并自动列入补货清单",
+        alternatives: ["允许负库存先记账再补货"],
+        confirmed: false,
+        source: "ai_default",
+      },
+      {
+        id: "dec_cost_profit",
+        label: "要不要同时记进货成本算毛利？",
+        recommended: "进货价可选填；填了就自动统计毛利，不填只看营收",
+        alternatives: ["只看销售总额，不记成本"],
+        confirmed: false,
+        source: "ai_default",
+      },
+      {
+        id: "dec_data",
+        label: "打开就用还是先放示例商品？",
+        recommended: "默认干净空白保存在本机浏览器（也可一键导入示例体验）",
+        alternatives: ["首次打开直接带示例商品"],
+        confirmed: false,
+        source: "ai_default",
+      },
+      {
+        id: "dec_device",
+        label: "平时主要用电脑还是手机？",
+        recommended: "电脑和手机浏览器都能顺畅操作",
+        alternatives: ["只在柜台电脑用", "主要在手机用"],
+        confirmed: false,
+        source: "ai_default",
+      },
+    ];
+  }
+  if (isPersonalTasksCorpus(corpus)) {
+    return [
+      {
+        id: "dec_views",
+        label: "打开首页最想先看到什么？",
+        recommended: "今日待办、已逾期事项、等待他人回复清单",
+        alternatives: ["按分类分组展示全部事项"],
+        confirmed: false,
+        source: "ai_default",
+      },
+      {
+        id: "dec_recurrence",
+        label: "有没有每周或每月要重复做的事？",
+        recommended: "支持每天/每周/每月重复，完成后自动推到下一次到期日",
+        alternatives: ["只需要单次提醒"],
+        confirmed: false,
+        source: "ai_default",
+      },
+      {
+        id: "dec_waiting",
+        label: "需要单独跟进“等别人回复”的事吗？",
+        recommended: "提供“等待回复”状态，并可写明在等谁回复",
+        alternatives: ["只区分待办和已完成"],
+        confirmed: false,
+        source: "ai_default",
+      },
+      {
+        id: "dec_data",
+        label: "数据保存在哪里？",
+        recommended: "保存在本机浏览器打开即用，支持导出备份",
+        alternatives: ["以后再考虑多设备同步"],
+        confirmed: false,
+        source: "ai_default",
+      },
+    ];
+  }
+  if (isStudioManagementCorpus(corpus)) {
+    return [
+      {
+        id: "dec_audience",
+        label: "平时谁来用这个工具？",
+        recommended: "主要是我自己日常记账和管理",
+        alternatives: ["以后可能会给店员或合伙人一起用"],
+        confirmed: false,
+        source: "ai_default",
+      },
+      {
+        id: "dec_data",
+        label: "打开就用还是先放示例数据？",
+        recommended:
+          "默认干净空白打开即用，保存在本机浏览器（也可一键导入示例体验）",
+        alternatives: ["第一次打开直接带示例数据", "后续再考虑换设备同步"],
+        confirmed: false,
+        source: "ai_default",
+      },
+      {
+        id: "dec_installments",
+        label: "一个订单会不会分几次付款？",
+        recommended: "支持定金 + 多次追加付款 + 尾款，自动算未收金额且防超额",
+        alternatives: ["大部分订单一次性付清"],
+        confirmed: false,
+        source: "ai_default",
+      },
+      {
+        id: "dec_history",
+        label: "要不要查看每个客户以前做过什么？",
+        recommended: "点击客户即可看到历史订单、累计消费和未收款",
+        alternatives: ["只看当前进行中的订单"],
+        confirmed: false,
+        source: "ai_default",
+      },
+      {
+        id: "dec_device",
+        label: "平时主要用电脑还是手机？",
+        recommended: "电脑和手机浏览器都能顺畅使用",
+        alternatives: ["只在电脑上用", "主要在手机上用"],
+        confirmed: false,
+        source: "ai_default",
+      },
+    ];
+  }
   const decisions: SchemeDecision[] = [
     {
       id: "dec_audience",
@@ -478,6 +721,85 @@ function defaultDecisions(modules: string[]): SchemeDecision[] {
   return decisions;
 }
 
+function defaultAcceptance(
+  modules: string[],
+  corpus: string,
+): Array<{ id: string; text: string; check: "auto" | "playtest" | "both" }> {
+  if (isShopCorpus(corpus) || modules.includes("商品与库存")) {
+    return [
+      {
+        id: "ac-shop-dashboard",
+        text: "打开工作台即可看到今日营收、今日成交笔数、低库存提醒与本月营收",
+        check: "playtest",
+      },
+      {
+        id: "ac-shop-stock-guard",
+        text: "卖出商品时自动扣减库存，严格拦截零库存、超卖与重复提交；删除销售记录后自动回滚库存",
+        check: "both",
+      },
+      {
+        id: "ac-shop-restock",
+        text: "库存低于阈值自动进入补货清单，进货补货后自动增加库存并记录流水",
+        check: "both",
+      },
+      {
+        id: "ac-shop-persist",
+        text: "经营统计展示热销排行与近 6 个月趋势，刷新页面后数据保留，危险操作需二次确认",
+        check: "both",
+      },
+    ];
+  }
+  if (isPersonalTasksCorpus(corpus) || modules.includes("等待回复跟踪")) {
+    return [
+      {
+        id: "ac-tasks-dashboard",
+        text: "打开首页即可看到今日待办、已逾期事项、等待他人回复与已完成数量",
+        check: "playtest",
+      },
+      {
+        id: "ac-tasks-recurrence",
+        text: "支持每天/每周/每月重复事项，标记完成后自动推进到下一次到期日",
+        check: "both",
+      },
+      {
+        id: "ac-tasks-filter",
+        text: "支持按分类、状态、关键词搜索与筛选，删除与清空需二次确认",
+        check: "playtest",
+      },
+      {
+        id: "ac-tasks-persist",
+        text: "刷新页面后所有事项与状态仍然保留，电脑和手机都能顺畅操作",
+        check: "both",
+      },
+    ];
+  }
+  if (isStudioManagementCorpus(corpus) || modules.includes("收款与定金尾款")) {
+    return [
+      {
+        id: "ac-studio-dashboard",
+        text: "打开工作台即可看到客户总数、当前订单、待完成订单、待收款金额、本月实际收款与本月订单金额",
+        check: "playtest",
+      },
+      {
+        id: "ac-studio-payment-math",
+        text: "区分订单总金额、已收定金、追加付款与未收金额；未收款订单不计入实际收款，禁止重复计入与超额收款",
+        check: "both",
+      },
+      {
+        id: "ac-studio-orders-status",
+        text: "支持新增/编辑客户和订单，订单具备待确认、进行中、已完成、已取消四态，且可搜索与筛选",
+        check: "playtest",
+      },
+      {
+        id: "ac-studio-persist",
+        text: "刷新页面后客户、订单与收款记录仍然保留，删除等危险操作需二次确认",
+        check: "both",
+      },
+    ];
+  }
+  return [];
+}
+
 function detectConflicts(corpus: string, modules: string[]): SchemeConflict[] {
   const conflicts: SchemeConflict[] = [];
   const wantsPolish = /界面|文案|一次到位|好看|精致/.test(corpus);
@@ -493,7 +815,11 @@ function detectConflicts(corpus: string, modules: string[]): SchemeConflict[] {
       chosenId: null,
     });
   }
-  if (modules.length >= 4 && !/分阶段|先做|第一期|MVP/.test(corpus)) {
+  if (
+    modules.length >= 4 &&
+    !isEverydayDomainCorpus(corpus) &&
+    !/分阶段|先做|第一期|MVP/.test(corpus)
+  ) {
     conflicts.push({
       id: "cf_phase",
       question: "模块偏多。第一版是否先做其中一部分？",
@@ -905,14 +1231,13 @@ export function rebuildSchemeFromCorpus(
   }
 
   const pinned = previous?.pinned_fields ?? [];
-  const titleFromHint =
-    opts?.titleHint?.trim() ||
-    (text.length > 40 ? `${text.slice(0, 40)}…` : text) ||
-    "未命名方案";
+  const titleFromHint = opts?.titleHint?.trim() || inferSchemeTitle(text);
   const title =
     pinned.includes("title") && previous?.title
       ? previous.title
-      : previous?.title && previous.title.length > titleFromHint.length
+      : previous?.title &&
+          !isEverydayDomainCorpus(text) &&
+          previous.title.length > titleFromHint.length
         ? previous.title
         : titleFromHint || previous?.title || "未命名方案";
 
@@ -921,7 +1246,7 @@ export function rebuildSchemeFromCorpus(
       ? previous.modules
       : extractModules(text);
 
-  const baseDecisions = defaultDecisions(modules);
+  const baseDecisions = defaultDecisions(modules, text);
   const prevDec = new Map((previous?.decisions ?? []).map((d) => [d.id, d]));
   /**
    * 只在用户真正动过时沿用旧值：`user_pinned` 是可选项，
@@ -985,6 +1310,11 @@ export function rebuildSchemeFromCorpus(
     business_input_rounds = 1;
   }
 
+  const acceptance =
+    previous?.acceptance && previous.acceptance.length > 0
+      ? previous.acceptance
+      : defaultAcceptance(modules, text);
+
   const next = emptySchemeDraft({
     ...(previous?.scheme_id ? { scheme_id: previous.scheme_id } : {}),
     scheme_revision: previous ? previous.scheme_revision + 1 : 1,
@@ -1001,6 +1331,7 @@ export function rebuildSchemeFromCorpus(
     updatedAt: new Date().toISOString(),
     pinned_fields: [...pinned],
     business_input_rounds,
+    ...(acceptance.length > 0 ? { acceptance } : {}),
   });
   const completeness = scoreCompleteness(next);
   const withScore = { ...next, completeness };

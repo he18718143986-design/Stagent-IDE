@@ -462,6 +462,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps) {
               : undefined
           }
           onOpenSupervisor={focusSupervisor}
+          daemonConnected={surface?.primaryCtaTestId === "open-key-settings"}
+          onOpenSettings={openSettings}
         />
       )}
     </div>

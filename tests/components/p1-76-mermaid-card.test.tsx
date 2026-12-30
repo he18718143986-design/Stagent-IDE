@@ -11,8 +11,9 @@ import {
   beforeEach,
   beforeAll,
   afterAll,
+  afterEach,
 } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { stubOfflineFetch } from "../../src/tests/setup";
 import {
   MermaidCard,
@@ -37,6 +38,10 @@ vi.mock("mermaid", () => ({
 beforeEach(() => {
   renderMock.mockReset();
   initializeMock.mockReset();
+});
+
+afterEach(() => {
+  cleanup();
 });
 
 // jsdom 无 SVG getBBox；MermaidCard 环境检测缺它即不加载 mermaid。

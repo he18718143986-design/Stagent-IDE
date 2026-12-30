@@ -7,9 +7,9 @@
  * - 既有闭环（内嵌 / 失败重试 / 显式降级 / 确认 / 过期 / 已确认 / 生成）与 data-testid 不变。
  * - 方案页只有一套 Demo 预览，DemoPreviewPane 不挂载。
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stubOfflineFetch } from "../../src/tests/setup";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { SchemeReviewPane } from "../../src/components/studio/SchemeReviewPane";
 import {
   confirmSchemeDecision,
@@ -23,6 +23,10 @@ const DEMO_URL = "http://127.0.0.1:4101/";
 
 beforeEach(() => {
   stubOfflineFetch(["/api/knowledge/modules"]);
+});
+
+afterEach(() => {
+  cleanup();
 });
 
 function readyScheme(): SchemeDraft {

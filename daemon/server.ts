@@ -51,6 +51,18 @@ import {
   writePrototype,
 } from "./supervisor/demo/prototypes";
 import {
+  buildStudioManagerDemo,
+  isStudioManagerIntent,
+} from "./supervisor/demo/studio-manager-demo";
+import {
+  buildPersonalTasksDemo,
+  isPersonalTasksIntent,
+} from "./supervisor/demo/personal-tasks-demo";
+import {
+  buildSmallShopDemo,
+  isSmallShopIntent,
+} from "./supervisor/demo/small-shop-demo";
+import {
   evaluateLatestDemoGate,
   evaluateSnapshotDemoGate,
   type DemoSignGateDecision,
@@ -5053,7 +5065,28 @@ export class StagentDaemon {
         typeof body.prototype_id === "string" && body.prototype_id.trim()
           ? body.prototype_id.trim()
           : `proto-${Date.now().toString(36)}`;
-      const demo = buildMinimalPrototypeDemo(title);
+      let requirementsText = "";
+      try {
+        const reqPath = path.join(
+          this.repoRoot,
+          ".stagent",
+          "specs",
+          "requirements.md",
+        );
+        if (fs.existsSync(reqPath)) {
+          requirementsText = fs.readFileSync(reqPath, "utf8");
+        }
+      } catch {
+        requirementsText = "";
+      }
+      const combinedIntent = `${title}\n${requirementsText}`;
+      const demo = isSmallShopIntent(combinedIntent)
+        ? buildSmallShopDemo(title)
+        : isPersonalTasksIntent(combinedIntent)
+          ? buildPersonalTasksDemo(title)
+          : isStudioManagerIntent(combinedIntent)
+            ? buildStudioManagerDemo(title)
+            : buildMinimalPrototypeDemo(title);
       const written = writePrototype(this.repoRoot, prototypeId, demo);
       const absRoot = path.join(this.repoRoot, written.relative_root);
       try {
