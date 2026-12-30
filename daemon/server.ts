@@ -1,4 +1,5 @@
 import http from "node:http";
+import { readJsonRequestBody, writeJsonResponse, sendContractActionError } from "./http/http-response";
 import fs from "node:fs";
 import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -2685,29 +2686,7 @@ export class StagentDaemon {
   }
 
   readJsonBody(req: http.IncomingMessage): Promise<unknown> {
-    return new Promise((resolve, reject) => {
-      let raw = "";
-      const limit = 1024 * 1024;
-      req.on("data", (chunk: Buffer) => {
-        raw += chunk.toString("utf-8");
-        if (raw.length > limit) {
-          reject(new Error("Request body exceeds 1 MiB limit"));
-          req.destroy();
-        }
-      });
-      req.on("end", () => {
-        if (!raw.trim()) {
-          resolve({});
-          return;
-        }
-        try {
-          resolve(JSON.parse(raw));
-        } catch {
-          reject(new Error("Invalid JSON body"));
-        }
-      });
-      req.on("error", reject);
-    });
+    return readJsonRequestBody(req);
   }
 
   /** TASK-W.7：懒建自助注册服务（首次访问 `/api/workers*` 时才触碰 `.stagent/`） */
@@ -2837,8 +2816,7 @@ export class StagentDaemon {
   }
 
   sendJson(res: http.ServerResponse, status: number, body: unknown): void {
-    res.writeHead(status, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(body));
+    writeJsonResponse(res, status, body);
   }
 
   /**
@@ -2846,17 +2824,7 @@ export class StagentDaemon {
    * 其余仍为 400。错误码随响应回传，便于控制台区分「前置条件不足」与「手慢了」。
    */
   sendActionError(res: http.ServerResponse, err: unknown): void {
-    const error = err as Error & { code?: string };
-    const conflict =
-      error?.code === "E_INVALID_STATE_TRANSITION" ||
-      error?.code === "E_CONCURRENT_OPERATION" ||
-      error?.code === "E_ILLEGAL_NODE_TRANSITION" ||
-      error?.code === "E_UPSTREAM_NOT_ILLUMINATED" ||
-      error?.code === "E_REPLAY_CONFLICT";
-    this.sendJson(res, conflict ? 409 : 400, {
-      error: error?.message ?? String(err),
-      ...(error?.code === undefined ? {} : { code: error.code }),
-    });
+    sendContractActionError(res, err, (status, body) => this.sendJson(res, status, body));
   }
 
   /**
