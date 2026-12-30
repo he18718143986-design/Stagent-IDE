@@ -65,7 +65,7 @@ export function ProtectionConfirmCard(props: ProtectionConfirmCardProps) {
           data-testid="protection-confirm-approve"
           disabled={props.busy === true}
           onClick={() => props.onApprove(admission)}
-          className="rounded border border-emerald-600 px-3 py-1 text-xs text-emerald-700 disabled:opacity-50"
+          className="rounded border border-emerald-600 px-3 py-1 text-xs text-emerald-700 dark:text-emerald-300 disabled:opacity-50"
         >
           同意
         </button>

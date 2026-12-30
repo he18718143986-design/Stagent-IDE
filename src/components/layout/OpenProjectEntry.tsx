@@ -10,6 +10,7 @@ import {
   type RecentProjectItem,
 } from "../../lib/daemon-api";
 import { resolveOpenProjectEntryPresentation } from "../../lib/open-project-panel";
+import { isSafeLaunchUrl } from "../../lib/url-safety";
 
 /**
  * 「打开/切换项目」入口（TASK-D.1c + C.8c + C.9c + DS.1 + DS.2）：
@@ -105,7 +106,11 @@ export function OpenProjectEntry({
   };
 
   const navigateLaunch = (launchUrl: string) => {
-    // Token 只在 fragment；整页跳转后由 loadConnection 注入，勿打印
+    // FE-007：整页跳转前校验仅允许同源或本机回环 http(s) 地址
+    if (!isSafeLaunchUrl(launchUrl, window.location.origin)) {
+      setError("拒绝跳转到非本机或非 HTTP(S) 的地址。");
+      return;
+    }
     window.location.assign(launchUrl);
   };
 
@@ -115,7 +120,9 @@ export function OpenProjectEntry({
     try {
       const conn = loadConnection();
       if (!conn.token) {
-        setError("还没连上。请先点「一键重开（带钥匙）」。");
+        setError(
+          "尚未连接。请在终端运行启动命令，或在左下角设置中粘贴访问钥匙。",
+        );
         setOpeningPath(null);
         return;
       }
@@ -144,7 +151,9 @@ export function OpenProjectEntry({
     try {
       const conn = loadConnection();
       if (!conn.token) {
-        setError("还没连上。请先点「一键重开（带钥匙）」。");
+        setError(
+          "尚未连接。请在终端运行启动命令，或在左下角设置中粘贴访问钥匙。",
+        );
         return;
       }
       const picked = await pickFolderViaDaemon(conn);
@@ -172,7 +181,9 @@ export function OpenProjectEntry({
     try {
       const conn = loadConnection();
       if (!conn.token) {
-        setError("还没连上。请先点「一键重开（带钥匙）」。");
+        setError(
+          "尚未连接。请在终端运行启动命令，或在左下角设置中粘贴访问钥匙。",
+        );
         return;
       }
       // 复用 DS.1 选夹选父目录；取消则不创建
@@ -222,7 +233,7 @@ export function OpenProjectEntry({
           data-variant="page"
           className="flex items-center gap-2"
         >
-          <FolderOpen className="h-5 w-5 shrink-0 text-sky-800" />
+          <FolderOpen className="h-5 w-5 shrink-0 text-sky-700 dark:text-sky-400" />
           <div className="min-w-0">
             <p className="font-semibold">{presentation.label}</p>
             <p className="truncate text-xs text-muted-foreground">{repoName}</p>
@@ -342,17 +353,17 @@ export function OpenProjectEntry({
           {offerFolderPicker ? (
             <div data-testid="create-empty-project-open" className="space-y-1">
               <p className="font-medium opacity-90">新建空项目</p>
-              <p className="opacity-70">
-                填写名称后选父目录，在本机创建空文件夹并带钥匙打开（DS.2
-                本机助手切片；≠ 完整桌面壳 / ≠ D.1e）。
+              <p className="text-muted-foreground">
+                填写名称后选择父目录，在本机创建空文件夹并直接打开。
               </p>
               <div className="flex items-center gap-1">
                 <input
                   type="text"
+                  aria-label="新项目名称"
                   data-testid="create-empty-project-name"
                   value={newProjectName}
                   disabled={!hasToken || busy}
-                  placeholder={hasToken ? "新项目名称" : "先一键重开后再新建"}
+                  placeholder={hasToken ? "新项目名称" : "连接后台服务后可新建"}
                   onChange={(e) => setNewProjectName(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
@@ -369,7 +380,7 @@ export function OpenProjectEntry({
                   onClick={() => void createEmptyProject()}
                   className="shrink-0 rounded border border-border bg-background px-2 py-1 hover:bg-accent disabled:opacity-50"
                 >
-                  {creatingEmpty ? "正在创建…" : hasToken ? "新建…" : "先重开"}
+                  {creatingEmpty ? "正在创建…" : hasToken ? "新建…" : "待连接"}
                 </button>
               </div>
             </div>
@@ -378,10 +389,8 @@ export function OpenProjectEntry({
           {offerFolderPicker ? (
             <div data-testid="pick-folder-open" className="space-y-1">
               <p className="font-medium opacity-90">选择文件夹</p>
-              <p className="opacity-70">
-                用 macOS
-                系统对话框选本机文件夹，选中后与最近列表、粘贴路径一样带钥匙打开（DS.1
-                本机助手切片；≠ 完整桌面壳）。
+              <p className="text-muted-foreground">
+                使用系统对话框选择本机项目文件夹并打开。
               </p>
               <button
                 type="button"
@@ -394,7 +403,7 @@ export function OpenProjectEntry({
                   ? "正在选择…"
                   : hasToken
                     ? "选择文件夹…"
-                    : "先一键重开后再选择文件夹"}
+                    : "连接后台服务后可选择文件夹"}
               </button>
             </div>
           ) : null}
@@ -412,11 +421,12 @@ export function OpenProjectEntry({
             <div className="flex items-center gap-1">
               <input
                 type="text"
+                aria-label="文件夹绝对路径"
                 data-testid="paste-path-input"
                 value={pastePath}
                 disabled={!hasToken || busy}
                 placeholder={
-                  hasToken ? "粘贴文件夹绝对路径" : "先一键重开后再粘贴路径"
+                  hasToken ? "粘贴文件夹绝对路径" : "连接后台服务后可粘贴路径"
                 }
                 onChange={(e) => setPastePath(e.target.value)}
                 onKeyDown={(e) => {
@@ -467,7 +477,7 @@ export function OpenProjectEntry({
             {advancedOpen ? (
               <div className="mt-1 space-y-1 rounded border border-dashed p-2 opacity-80">
                 <p>
-                  主路径请用上面的「一键重开」或「粘贴路径」。只有工作台完全没在跑、按钮也失败时，再到终端执行：
+                  已停用无钥匙一键重开。请在终端执行下方命令重新打开项目，或在左下角设置中粘贴访问钥匙：
                 </p>
                 <div className="flex items-center gap-1">
                   <code className="min-w-0 flex-1 truncate rounded bg-muted px-1 py-0.5">

@@ -134,7 +134,7 @@ export function ProjectMapPane(props: ProjectMapPaneProps) {
                           {isNext ? (
                             <span
                               data-testid="project-map-next-badge"
-                              className="rounded bg-emerald-700/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-900"
+                              className="rounded bg-emerald-700/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-900 dark:text-emerald-300"
                             >
                               下一份
                             </span>
@@ -154,7 +154,7 @@ export function ProjectMapPane(props: ProjectMapPaneProps) {
                               type="button"
                               data-testid="project-map-confirm-start"
                               disabled={busy}
-                              className="rounded border border-emerald-700/40 bg-emerald-600/15 px-2 py-0.5 text-[11px] text-emerald-950 hover:bg-emerald-600/25 disabled:opacity-40"
+                              className="rounded border border-emerald-700/40 bg-emerald-600/15 px-2 py-0.5 text-[11px] text-emerald-950 dark:text-emerald-200 hover:bg-emerald-600/25 disabled:opacity-40"
                               onClick={() =>
                                 props.onConfirmStart?.(stub.stub_id)
                               }

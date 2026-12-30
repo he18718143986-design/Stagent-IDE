@@ -233,10 +233,10 @@ export function TaskGraphPanel({
                 if (!startable || actionBusy) return;
                 onStartNode(startable.node_id);
               }}
-              className={`rounded border border-emerald-600/40 bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-900 ${
+              className={`rounded border border-emerald-600/40 bg-emerald-500/15 px-2 py-0.5 text-xs font-medium text-emerald-900 dark:text-emerald-200 ${
                 !startable || actionBusy
                   ? "cursor-not-allowed opacity-50"
-                  : "hover:bg-emerald-100"
+                  : "hover:bg-emerald-500/25"
               }`}
             >
               {actionBusy && startable ? "开工中…" : "开工下一节点"}
@@ -257,10 +257,10 @@ export function TaskGraphPanel({
                 if (!verifiable || actionBusy) return;
                 onVerifyNode(verifiable.node_id);
               }}
-              className={`rounded border border-sky-600/40 bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-900 ${
+              className={`rounded border border-sky-600/40 bg-sky-500/15 px-2 py-0.5 text-xs font-medium text-sky-900 dark:text-sky-200 ${
                 !verifiable || actionBusy
                   ? "cursor-not-allowed opacity-50"
-                  : "hover:bg-sky-100"
+                  : "hover:bg-sky-500/25"
               }`}
             >
               {actionBusy && verifiable ? "核销中…" : "核销点亮"}
@@ -277,10 +277,10 @@ export function TaskGraphPanel({
                 if (runWorkerBusy || actionBusy) return;
                 onRunWorker();
               }}
-              className={`rounded border border-violet-600/40 bg-violet-50 px-2 py-0.5 text-xs font-medium text-violet-900 ${
+              className={`rounded border border-violet-600/40 bg-violet-500/15 px-2 py-0.5 text-xs font-medium text-violet-900 dark:text-violet-200 ${
                 runWorkerBusy || actionBusy
                   ? "cursor-not-allowed opacity-50"
-                  : "hover:bg-violet-100"
+                  : "hover:bg-violet-500/25"
               }`}
             >
               {runWorkerBusy
@@ -310,7 +310,7 @@ export function TaskGraphPanel({
         <div
           data-testid="graph-error"
           role="alert"
-          className="border-b border-amber-400/50 bg-amber-50 px-3 py-1.5 text-xs text-amber-800"
+          className="border-b border-amber-400/50 bg-amber-500/15 px-3 py-1.5 text-xs text-amber-900 dark:text-amber-200"
         >
           {error}
         </div>
@@ -365,7 +365,7 @@ export function TaskGraphPanel({
                 disabled={confirmPrototypeBusy}
                 aria-busy={confirmPrototypeBusy}
                 onClick={onConfirmPrototype}
-                className="rounded border border-emerald-600/40 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-900 hover:bg-emerald-100 disabled:cursor-wait disabled:opacity-70"
+                className="rounded border border-emerald-600/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-900 dark:text-emerald-200 hover:bg-emerald-500/25 disabled:cursor-wait disabled:opacity-70"
               >
                 {confirmPrototypeBusy ? "正在建图…" : "确认原型并建图"}
               </button>
@@ -442,7 +442,7 @@ function NodeDetail({
   return (
     <section
       data-testid="graph-node-detail"
-      className="m-3 space-y-1 rounded border-2 border-sky-400/70 bg-sky-50/40 p-2 text-xs shadow-sm ring-2 ring-sky-300/40"
+      className="m-3 space-y-1 rounded border-2 border-sky-400/70 bg-sky-500/10 p-2 text-xs shadow-sm ring-2 ring-sky-400/20"
     >
       <header className="flex flex-wrap items-center gap-2">
         <span className={`h-2 w-2 rounded-full ${visual.dot}`} aria-hidden />
@@ -456,7 +456,7 @@ function NodeDetail({
             data-testid="graph-node-start"
             disabled={actionBusy}
             onClick={() => onStartNode?.(node.node_id)}
-            className="ml-auto rounded border border-emerald-600/40 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
+            className="ml-auto rounded border border-emerald-600/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-900 dark:text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
           >
             {actionBusy ? "开工中…" : "开工此节点"}
           </button>
@@ -467,7 +467,7 @@ function NodeDetail({
             data-testid="graph-node-verify"
             disabled={actionBusy}
             onClick={() => onVerifyNode?.(node.node_id)}
-            className={`${canStart ? "" : "ml-auto "}rounded border border-sky-600/40 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-50`}
+            className={`${canStart ? "" : "ml-auto "}rounded border border-sky-600/40 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-900 dark:text-sky-200 hover:bg-sky-500/25 disabled:opacity-50`}
           >
             {actionBusy ? "核销中…" : "核销点亮"}
           </button>

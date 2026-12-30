@@ -15,6 +15,8 @@ export interface WelcomePaneProps {
   onOpenSupervisor: () => void;
   /** C.9a：由指挥面决定欢迎区话术 */
   welcomeVariant?: CommandWelcomeVariant | undefined;
+  /** 嵌入 ProjectWelcomePage 时去掉 min-h-full 与外层留白，避免把下方「打开项目」推到屏幕外 */
+  compact?: boolean | undefined;
 }
 
 export function WelcomePane({
@@ -23,13 +25,18 @@ export function WelcomePane({
   onNewRequirement,
   onOpenSupervisor: _onOpenSupervisor,
   welcomeVariant = "speak_right",
+  compact = false,
 }: WelcomePaneProps) {
   void _onOpenSupervisor;
   return (
     <div
       data-testid="welcome-pane"
       data-welcome-variant={welcomeVariant}
-      className="mx-auto flex h-full max-w-xl flex-col justify-center gap-4 p-8"
+      className={
+        compact
+          ? "flex w-full flex-col gap-4"
+          : "mx-auto flex min-h-full max-w-xl flex-col justify-start gap-4 p-4 sm:justify-center sm:p-8"
+      }
     >
       <header className="space-y-1">
         <h1 className="text-lg font-semibold">Stagent</h1>
@@ -49,8 +56,7 @@ export function WelcomePane({
             先连上，再开始
           </p>
           <p className="text-xs opacity-80">
-            主按钮在<strong>右侧</strong>
-            ：一键重开，或去配置模型钥匙。这里不抢指挥。
+            请在本机终端启动工作台，或前往左下角「设置」粘贴访问钥匙与配置模型钥匙。
           </p>
         </div>
       ) : null}
@@ -61,7 +67,7 @@ export function WelcomePane({
           className="space-y-2 rounded border border-sky-600/30 bg-sky-500/5 px-4 py-3 text-sm leading-relaxed"
         >
           <p className="flex items-center gap-2 font-medium">
-            <MessageSquare className="h-4 w-4 shrink-0 text-sky-800" />
+            <MessageSquare className="h-4 w-4 shrink-0 text-sky-700 dark:text-sky-400" />
             下一步：在右侧说出你的需求
           </p>
           <p className="text-xs opacity-80">

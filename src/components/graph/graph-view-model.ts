@@ -53,54 +53,62 @@ const TONE_SURFACE: Record<GraphTone, NodeVisual> = {
   pending: {
     tone: "pending",
     label: TASK_NODE_STATE_LABEL.PENDING,
-    surface: "border-slate-300 bg-slate-50 text-slate-600",
+    surface:
+      "border-slate-300 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-300",
     dot: "bg-slate-400",
-    badge: "bg-slate-200 text-slate-700",
+    badge: "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300",
     accent: "#94a3b8",
     animation: "none",
   },
   running: {
     tone: "running",
     label: TASK_NODE_STATE_LABEL.RUNNING,
-    surface: "border-teal-400 bg-teal-50 text-teal-800",
+    surface:
+      "border-teal-400 bg-teal-50 text-teal-800 dark:border-teal-500/50 dark:bg-teal-950/50 dark:text-teal-200",
     dot: "bg-teal-500",
-    badge: "bg-teal-100 text-teal-800",
+    badge: "bg-teal-100 text-teal-800 dark:bg-teal-500/20 dark:text-teal-200",
     accent: "#14b8a6",
     animation: "pulse",
   },
   repairing: {
     tone: "repairing",
     label: TASK_NODE_STATE_LABEL.REPAIRING,
-    surface: "border-amber-400 bg-amber-50 text-amber-800",
+    surface:
+      "border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-500/50 dark:bg-amber-950/50 dark:text-amber-200",
     dot: "bg-amber-500",
-    badge: "bg-amber-100 text-amber-800",
+    badge:
+      "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200",
     accent: "#f59e0b",
     animation: "pulse",
   },
   illuminated: {
     tone: "illuminated",
     label: TASK_NODE_STATE_LABEL.ILLUMINATED,
-    surface: "border-emerald-500 bg-emerald-50 text-emerald-900",
+    surface:
+      "border-emerald-500 bg-emerald-50 text-emerald-900 dark:border-emerald-500/60 dark:bg-emerald-950/50 dark:text-emerald-200",
     dot: "bg-emerald-500",
-    badge: "bg-emerald-100 text-emerald-800",
+    badge:
+      "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200",
     accent: "#10b981",
     animation: "none",
   },
   failed: {
     tone: "failed",
     label: TASK_NODE_STATE_LABEL.FAILED,
-    surface: "border-red-400 bg-red-50 text-red-800",
+    surface:
+      "border-red-400 bg-red-50 text-red-800 dark:border-red-500/50 dark:bg-red-950/50 dark:text-red-200",
     dot: "bg-red-500",
-    badge: "bg-red-100 text-red-800",
+    badge: "bg-red-100 text-red-800 dark:bg-red-500/20 dark:text-red-200",
     accent: "#ef4444",
     animation: "blink",
   },
   blocked: {
     tone: "blocked",
     label: TASK_NODE_STATE_LABEL.BLOCKED,
-    surface: "border-slate-300 bg-slate-100 text-slate-500",
+    surface:
+      "border-slate-300 bg-slate-100 text-slate-500 dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-400",
     dot: "bg-slate-400",
-    badge: "bg-slate-200 text-slate-600",
+    badge: "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300",
     accent: "#cbd5e1",
     animation: "none",
   },
@@ -110,9 +118,11 @@ const TONE_SURFACE: Record<GraphTone, NodeVisual> = {
   stale: {
     tone: "stale",
     label: TASK_NODE_STATE_LABEL.STALE_REVERIFY,
-    surface: "border-amber-300 bg-stone-100 text-stone-600",
+    surface:
+      "border-amber-300 bg-stone-100 text-stone-600 dark:border-amber-500/40 dark:bg-stone-900/70 dark:text-stone-300",
     dot: "bg-amber-400",
-    badge: "bg-amber-100 text-amber-800",
+    badge:
+      "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200",
     accent: "#d6b26a",
     animation: "refresh",
   },
@@ -120,9 +130,10 @@ const TONE_SURFACE: Record<GraphTone, NodeVisual> = {
   warning: {
     tone: "warning",
     label: "警告：验证集为空，已阻止点亮",
-    surface: "border-stone-400 bg-stone-100 text-stone-700",
+    surface:
+      "border-stone-400 bg-stone-100 text-stone-700 dark:border-stone-600 dark:bg-stone-900/70 dark:text-stone-300",
     dot: "bg-stone-500",
-    badge: "bg-stone-200 text-stone-700",
+    badge: "bg-stone-200 text-stone-700 dark:bg-stone-800 dark:text-stone-300",
     accent: "#78716c",
     animation: "none",
   },

@@ -64,14 +64,37 @@ export function useResizablePanel({
     };
   }, [dragging, side, clamp]);
 
+  const onKeyDown = useCallback(
+    (event: React.KeyboardEvent) => {
+      const step = event.shiftKey ? 48 : 16;
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        setWidth((w) => clamp(w + (side === "left" ? -step : step)));
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        setWidth((w) => clamp(w + (side === "left" ? step : -step)));
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        setWidth(min);
+      } else if (event.key === "End") {
+        event.preventDefault();
+        setWidth(max);
+      }
+    },
+    [clamp, max, min, side],
+  );
+
   return {
     width,
     dragging,
     /** 绑到分隔条上 */
     resizerProps: {
       onPointerDown,
+      onKeyDown,
+      tabIndex: 0,
       role: "separator" as const,
       "aria-orientation": "vertical" as const,
+      "aria-label": side === "left" ? "调整左侧栏宽度" : "调整右侧栏宽度",
       "aria-valuenow": width,
       "aria-valuemin": min,
       "aria-valuemax": max,

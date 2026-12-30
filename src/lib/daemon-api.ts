@@ -3,6 +3,12 @@ import type { EvidenceBundle } from "./evidence.schema";
 import type { SupervisorProposalV1, TaskGraph } from "./graph/task-graph";
 import type { DemoGate, SchemeDraft } from "./journey/scheme-draft";
 import type { ScopePlan, ScopePlanDecisions } from "./journey/scope-plan";
+import {
+  createTimeoutSignal,
+  DEFAULT_DAEMON_TIMEOUT_MS,
+  safeParseJsonText,
+} from "./http-request";
+import { parseSafeHttpUrl } from "./url-safety";
 
 /**
  * Daemon REST 客户端（浏览器侧唯一数据入口）。
@@ -190,17 +196,27 @@ export function loadConnection(): DaemonConnection {
     );
   }
 
-  // 自动化预览回放（如 Playwright storageState）只能预置 localStorage，不支持
-  // sessionStorage。没有 fragment 引导且 sessionStorage 为空时，退回
-  // localStorage 作为一次性引导源，仍统一落回 sessionStorage 走原有逻辑——
-  // 不改变鉴权本身，Token 仍必须通过服务端 AUTH 校验。
+  // FE-013：自动化预览回放（如 Playwright storageState）只能预置 localStorage。
+  // 仅作一次性引导源：校验后迁入 sessionStorage，并立即清除 localStorage，
+  // 避免凭证长期滞留在跨标签页持久存储中。
   if (!boot.token && !sessionStorage.getItem(TOKEN_STORAGE_KEY)) {
-    const seedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
-    if (seedToken) sessionStorage.setItem(TOKEN_STORAGE_KEY, seedToken);
+    const rawSeedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
+    const seedToken = rawSeedToken ? normalizeSessionToken(rawSeedToken) : "";
+    if (seedToken) {
+      sessionStorage.setItem(TOKEN_STORAGE_KEY, seedToken);
+    }
+    if (rawSeedToken !== null) {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
   }
   if (!boot.baseUrl && !sessionStorage.getItem("stagent.baseUrl")) {
-    const seedBase = localStorage.getItem("stagent.baseUrl");
-    if (seedBase) sessionStorage.setItem("stagent.baseUrl", seedBase);
+    const rawSeedBase = localStorage.getItem("stagent.baseUrl");
+    if (rawSeedBase && parseSafeHttpUrl(rawSeedBase)) {
+      sessionStorage.setItem("stagent.baseUrl", rawSeedBase);
+    }
+    if (rawSeedBase !== null) {
+      localStorage.removeItem("stagent.baseUrl");
+    }
   }
 
   const storedBase = sessionStorage.getItem("stagent.baseUrl");
@@ -261,14 +277,49 @@ export async function request<T>(
   conn: DaemonConnection,
   path: string,
   init: RequestInit = {},
+  timeoutMs: number = DEFAULT_DAEMON_TIMEOUT_MS,
 ): Promise<T> {
-  const res = await fetch(`${normalizeBaseUrl(conn.baseUrl)}${path}`, {
-    ...init,
-    headers: buildRequestHeaders(conn, init.headers),
-  });
+  const headers = buildRequestHeaders(conn, init.headers);
+  const linked = createTimeoutSignal(init.signal, timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(`${normalizeBaseUrl(conn.baseUrl)}${path}`, {
+      ...init,
+      headers,
+      signal: linked.signal,
+    });
+  } catch (err) {
+    if (linked.didTimeout()) {
+      throw new DaemonApiError(
+        408,
+        `请求超时（>${Math.round(timeoutMs / 1000)}s）：${path}`,
+        {
+          code: "E_REQUEST_TIMEOUT",
+        },
+      );
+    }
+    throw err;
+  } finally {
+    linked.cleanup();
+  }
 
   const text = await res.text();
-  const body = text ? (JSON.parse(text) as unknown) : {};
+  const parsed = safeParseJsonText(text);
+  if (!parsed.ok) {
+    if (!res.ok) {
+      throw new DaemonApiError(
+        res.status,
+        `HTTP ${res.status}（响应非 JSON）：${parsed.snippet}`,
+        { code: "E_NON_JSON_RESPONSE", body: text },
+      );
+    }
+    throw new DaemonApiError(
+      res.status,
+      `服务端返回了非 JSON 响应：${parsed.snippet}`,
+      { code: "E_INVALID_JSON", body: text },
+    );
+  }
+  const body = parsed.value;
   if (!res.ok) {
     let message = `HTTP ${res.status}`;
     let code: string | undefined;
@@ -297,10 +348,31 @@ export async function request<T>(
 
 export async function fetchHealth(
   conn: DaemonConnection,
+  signal?: AbortSignal,
 ): Promise<DaemonHealth> {
-  const res = await fetch(`${normalizeBaseUrl(conn.baseUrl)}/health`);
-  if (!res.ok) throw new DaemonApiError(res.status, `health ${res.status}`);
-  return (await res.json()) as DaemonHealth;
+  const linked = createTimeoutSignal(signal, 8_000);
+  try {
+    const res = await fetch(`${normalizeBaseUrl(conn.baseUrl)}/health`, {
+      signal: linked.signal,
+    });
+    if (!res.ok) throw new DaemonApiError(res.status, `health ${res.status}`);
+    const parsed = safeParseJsonText(await res.text());
+    if (!parsed.ok) {
+      throw new DaemonApiError(res.status, "health 响应不是有效的 JSON", {
+        code: "E_INVALID_JSON",
+      });
+    }
+    return parsed.value as DaemonHealth;
+  } catch (err) {
+    if (linked.didTimeout()) {
+      throw new DaemonApiError(408, "健康检查超时（>8s）", {
+        code: "E_REQUEST_TIMEOUT",
+      });
+    }
+    throw err;
+  } finally {
+    linked.cleanup();
+  }
 }
 
 export async function fetchDaemonStatus(

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   EXECUTION_STATUS_LABEL,
   RUN_MODE_LABEL,
@@ -192,6 +192,11 @@ export function SupervisorStudioPane(props: SupervisorStudioPaneProps) {
     () => draft?.unresolved_questions ?? [],
     [draft?.unresolved_questions],
   );
+  const unresolvedKey = useMemo(() => unresolved.join("\0"), [unresolved]);
+
+  useEffect(() => {
+    setAcknowledged([]);
+  }, [unresolvedKey]);
 
   const toggle = (index: number) =>
     setAcknowledged((list) =>
@@ -199,6 +204,17 @@ export function SupervisorStudioPane(props: SupervisorStudioPaneProps) {
     );
 
   const canPause = execution?.status === "EXECUTING";
+
+  useEffect(() => {
+    if (!canPause || props.busy) {
+      setConfirmingStop(false);
+      return;
+    }
+    if (!confirmingStop) return;
+    const timer = window.setTimeout(() => setConfirmingStop(false), 5000);
+    return () => window.clearTimeout(timer);
+  }, [canPause, confirmingStop, props.busy]);
+
   const notice = resolveStudioNotice(
     props.lifecycleState,
     props.blockedMessage,
@@ -281,23 +297,36 @@ export function SupervisorStudioPane(props: SupervisorStudioPaneProps) {
                 {execution.progress}
               </span>
             )}
-            <button
-              type="button"
-              data-testid="studio-emergency-pause"
-              data-confirming={confirmingStop ? "true" : "false"}
-              disabled={!canPause || props.busy === true}
-              onClick={() => {
-                if (!confirmingStop) {
-                  setConfirmingStop(true);
-                  return;
-                }
-                setConfirmingStop(false);
-                props.onEmergencyPause?.();
-              }}
-              className="ml-auto rounded border border-destructive/60 px-2 py-0.5 text-xs text-destructive disabled:opacity-40"
-            >
-              {confirmingStop ? "确认中止？" : "紧急暂停"}
-            </button>
+            <div className="ml-auto flex items-center gap-1.5">
+              {confirmingStop && canPause && (
+                <button
+                  type="button"
+                  data-testid="studio-emergency-pause-cancel"
+                  disabled={props.busy === true}
+                  onClick={() => setConfirmingStop(false)}
+                  className="rounded border border-border px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-40"
+                >
+                  取消
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="studio-emergency-pause"
+                data-confirming={confirmingStop ? "true" : "false"}
+                disabled={!canPause || props.busy === true}
+                onClick={() => {
+                  if (!confirmingStop) {
+                    setConfirmingStop(true);
+                    return;
+                  }
+                  setConfirmingStop(false);
+                  props.onEmergencyPause?.();
+                }}
+                className="rounded border border-destructive/60 px-2 py-0.5 text-xs text-destructive hover:bg-destructive/10 disabled:opacity-40"
+              >
+                {confirmingStop ? "确认中止？" : "紧急暂停"}
+              </button>
+            </div>
           </div>
           {!canPause && (
             <div className="mt-1 text-[11px] text-muted-foreground">

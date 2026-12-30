@@ -10,6 +10,7 @@
  *  - 不做像素 / DOM 量化机器比对 —— 只并排呈现供人对照（机器初筛后续另议）。
  */
 import { realPlaytestIframeProps } from "../../lib/ipc/real-preview-origin";
+import { sanitizeHttpUrl, sanitizeImageUrl } from "../../lib/url-safety";
 
 export interface ReferenceSnapshotView {
   reference_url: string;
@@ -32,7 +33,7 @@ export interface CompareViewProps {
 }
 
 export function CompareView(props: CompareViewProps) {
-  const url = props.previewUrl?.trim() || null;
+  const url = sanitizeHttpUrl(props.previewUrl);
   const running = props.previewStatus === "RUNNING" && url !== null;
   const refs = props.references ?? [];
   const snaps = props.snapshots ?? [];
@@ -58,7 +59,7 @@ export function CompareView(props: CompareViewProps) {
           className="flex min-h-0 flex-col overflow-auto"
         >
           <div className="border-b border-border bg-muted/40 px-3 py-2 text-[11px] font-semibold text-foreground">
-            参考站抓取成果（L.17a）
+            参考站抓取成果
           </div>
           {snaps.length === 0 ? (
             <div
@@ -71,52 +72,65 @@ export function CompareView(props: CompareViewProps) {
                 : "该合同未登记 references[]。"}
             </div>
           ) : (
-            snaps.map((snap, idx) => (
-              <div
-                key={`${snap.reference_url}-${idx}`}
-                data-testid="compare-view-reference"
-                className="border-b border-border p-3"
-              >
-                <a
-                  data-testid="compare-view-reference-link"
-                  href={snap.reference_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="break-all text-xs text-foreground underline"
+            snaps.map((snap, idx) => {
+              const safeRefUrl = sanitizeHttpUrl(snap.reference_url);
+              const safeShotUrl = sanitizeImageUrl(snap.screenshot_url);
+              return (
+                <div
+                  key={`${snap.reference_url}-${idx}`}
+                  data-testid="compare-view-reference"
+                  className="border-b border-border p-3"
                 >
-                  {snap.reference_url}
-                </a>
-                {snap.screenshot_url ? (
-                  <img
-                    data-testid="compare-view-screenshot"
-                    src={snap.screenshot_url}
-                    alt="参考站截图预览"
-                    className="mt-2 max-h-64 w-full rounded border border-border object-contain"
-                  />
-                ) : null}
-                {snap.dom_summary ? (
-                  <pre
-                    data-testid="compare-view-dom-summary"
-                    className="mt-2 max-h-48 overflow-auto rounded bg-muted/40 p-2 text-[11px] whitespace-pre-wrap"
-                  >
-                    {snap.dom_summary}
-                  </pre>
-                ) : null}
-                {snap.html_snapshot ? (
-                  <details className="mt-2">
-                    <summary className="cursor-pointer text-[11px] text-muted-foreground">
-                      HTML 快照
-                    </summary>
-                    <pre
-                      data-testid="compare-view-html-snapshot"
-                      className="mt-1 max-h-48 overflow-auto rounded bg-muted/40 p-2 text-[11px] whitespace-pre-wrap"
+                  {safeRefUrl ? (
+                    <a
+                      data-testid="compare-view-reference-link"
+                      href={safeRefUrl}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="break-all text-xs text-foreground underline"
                     >
-                      {snap.html_snapshot}
+                      {safeRefUrl}
+                    </a>
+                  ) : (
+                    <span
+                      data-testid="compare-view-reference-link"
+                      className="break-all text-xs text-muted-foreground"
+                    >
+                      {snap.reference_url}（非安全链接，已禁用跳转）
+                    </span>
+                  )}
+                  {safeShotUrl ? (
+                    <img
+                      data-testid="compare-view-screenshot"
+                      src={safeShotUrl}
+                      alt="参考站截图预览"
+                      className="mt-2 max-h-64 w-full rounded border border-border object-contain"
+                    />
+                  ) : null}
+                  {snap.dom_summary ? (
+                    <pre
+                      data-testid="compare-view-dom-summary"
+                      className="mt-2 max-h-48 overflow-auto rounded bg-muted/40 p-2 text-[11px] whitespace-pre-wrap"
+                    >
+                      {snap.dom_summary}
                     </pre>
-                  </details>
-                ) : null}
-              </div>
-            ))
+                  ) : null}
+                  {snap.html_snapshot ? (
+                    <details className="mt-2">
+                      <summary className="cursor-pointer text-[11px] text-muted-foreground">
+                        HTML 快照
+                      </summary>
+                      <pre
+                        data-testid="compare-view-html-snapshot"
+                        className="mt-1 max-h-48 overflow-auto rounded bg-muted/40 p-2 text-[11px] whitespace-pre-wrap"
+                      >
+                        {snap.html_snapshot}
+                      </pre>
+                    </details>
+                  ) : null}
+                </div>
+              );
+            })
           )}
         </div>
 
@@ -131,7 +145,7 @@ export function CompareView(props: CompareViewProps) {
                 data-testid="compare-view-open-external"
                 href={url}
                 target="_blank"
-                rel="noreferrer"
+                rel="noreferrer noopener"
                 className="ml-auto rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
               >
                 在浏览器打开

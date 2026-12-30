@@ -71,7 +71,7 @@ export function BossFastPathDesk(props: BossFastPathDeskProps) {
           </div>
           {summary.touchesProtection ? (
             <>
-              <p className="text-sm text-amber-800">
+              <p className="text-sm text-amber-800 dark:text-amber-300">
                 是——会碰到受保护的
                 {summary.protectionNames.length > 0
                   ? `「${summary.protectionNames.join("、")}」`
@@ -98,7 +98,7 @@ export function BossFastPathDesk(props: BossFastPathDeskProps) {
           ) : (
             <p
               data-testid="boss-fastpath-protection-clear"
-              className="text-sm text-emerald-800"
+              className="text-sm text-emerald-800 dark:text-emerald-300"
             >
               否——这次不动保护清单里的内容。
             </p>

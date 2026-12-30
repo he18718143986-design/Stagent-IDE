@@ -47,18 +47,18 @@ export function WorkspaceHeader({
   return (
     <header
       data-testid="workspace-header"
-      className="flex items-center gap-2 border-b px-3 py-1.5 text-xs"
+      className="flex min-w-0 items-center gap-2 border-b px-3 py-1.5 text-xs"
     >
-      <span data-testid="repo-name" className="font-semibold">
+      <span data-testid="repo-name" className="min-w-0 truncate font-semibold">
         {repoName}
       </span>
 
       <span
         data-testid="current-branch"
-        className="flex items-center gap-1 rounded-full bg-muted px-2 py-0.5"
+        className="flex min-w-0 max-w-[10rem] items-center gap-1 rounded-full bg-muted px-2 py-0.5"
       >
-        <GitBranch className="h-3 w-3" />
-        {baseBranch}
+        <GitBranch className="h-3 w-3 shrink-0" />
+        <span className="truncate">{baseBranch}</span>
       </span>
 
       <button
@@ -73,7 +73,7 @@ export function WorkspaceHeader({
             ? `保护模式：已锁 ${protectedCount} 处，点击打开方案工作台`
             : "自由模式，点击打开方案工作台"
         }
-        className={`rounded-full border px-2 py-0.5 ${
+        className={`shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 ${
           protectedMode
             ? "border-border bg-muted/60 text-muted-foreground"
             : "border-border text-muted-foreground"
@@ -82,7 +82,7 @@ export function WorkspaceHeader({
         {modeLabel}
       </button>
 
-      <div className="ml-auto flex items-center gap-1.5">
+      <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {onSwitchProject ? (
           <button
             type="button"
@@ -90,9 +90,10 @@ export function WorkspaceHeader({
             data-command-role="secondary"
             onClick={onSwitchProject}
             title="回到欢迎页，打开或切换项目"
-            className="flex items-center gap-1 rounded border border-border px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-border px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
           >
-            <FolderOpen className="h-3 w-3" /> 切换项目
+            <FolderOpen className="h-3 w-3 shrink-0" />
+            <span className="hidden sm:inline">切换项目</span>
           </button>
         ) : null}
         {onNewRequirement ? (
@@ -101,9 +102,9 @@ export function WorkspaceHeader({
             data-testid="new-requirement"
             data-command-role="secondary"
             onClick={onNewRequirement}
-            className="flex items-center gap-1 rounded border border-border px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-border px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
           >
-            <Plus className="h-3 w-3" /> 新建需求
+            <Plus className="h-3 w-3 shrink-0" /> 新建需求
           </button>
         ) : null}
       </div>

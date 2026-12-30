@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import {
   useAgentSession,
   type AgentSessionTransport,
@@ -101,7 +103,11 @@ export function AgentChatPane({
   const chat = injectedSession ?? owned;
   const [draft, setDraft] = useState("");
   const [routing, setRouting] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [lastFailedText, setLastFailedText] = useState<string | null>(null);
   const ensuringSessionRef = useRef(false);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const [sessionReady, setSessionReady] = useState(false);
   const current = chat.sessions.find((s) => s.id === chat.sessionId);
   const currentAdapterAvailable = chat.adapters.some(
@@ -146,6 +152,24 @@ export function AgentChatPane({
     });
   }, [transport, chat.sessionId, adapterChoice, assistant.mode, newSession]);
 
+  // FE-024：仅当用户已在底部附近时自动滚动，避免打断历史阅读
+  useEffect(() => {
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    const distanceToBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
+    if (distanceToBottom < 120) {
+      messagesEndRef.current?.scrollIntoView({
+        behavior: "auto",
+        block: "end",
+      });
+    }
+  }, [
+    chat.messages.length,
+    journeyCards?.length,
+    clarificationQuestions?.length,
+  ]);
+
   if (!transport) {
     return (
       <div
@@ -157,7 +181,7 @@ export function AgentChatPane({
         <p className="mt-2">
           为防止本机其他网页窃取会话凭据，已停用无钥匙一键重开。请在本机终端重新打开：
         </p>
-        <code className="mt-2 block break-all rounded bg-muted px-2 py-1 text-xs">
+        <code className="mt-2 block overflow-x-auto whitespace-nowrap rounded bg-muted px-2 py-1 font-mono text-[11px]">
           npx tsx bin/stagent.ts open &lt;项目路径&gt;
         </code>
         <p className="mt-3 text-xs opacity-70">
@@ -166,6 +190,34 @@ export function AgentChatPane({
       </div>
     );
   }
+
+  const dispatchText = async (text: string) => {
+    setSendError(null);
+    setRouting(true);
+    try {
+      if (onBeforeSend) {
+        const decision = await onBeforeSend(text);
+        if (decision === "handled") {
+          setDraft("");
+          setLastFailedText(null);
+          return;
+        }
+      }
+      const ok = await chat.send(text);
+      if (ok) {
+        setDraft("");
+        setLastFailedText(null);
+      } else {
+        setLastFailedText(text);
+        setSendError("发送失败，草稿已保留，请重试。");
+      }
+    } catch (err) {
+      setLastFailedText(text);
+      setSendError((err as Error).message || "发送失败，草稿已保留，请重试。");
+    } finally {
+      setRouting(false);
+    }
+  };
 
   const submit = () => {
     if (locked === true) {
@@ -191,19 +243,8 @@ export function AgentChatPane({
       return;
     }
     traceCtaClick("chat-submit");
-    setDraft("");
-    if (onBeforeSend) {
-      setRouting(true);
-      void onBeforeSend(text)
-        .then((decision) => {
-          if (decision === "passthrough") {
-            void chat.send(text);
-          }
-        })
-        .finally(() => setRouting(false));
-      return;
-    }
-    void chat.send(text);
+    // FE-012：不再乐观清空草稿；仅在确认发送/分流成功后才清空
+    void dispatchText(text);
   };
 
   const sendDisabled =
@@ -219,19 +260,19 @@ export function AgentChatPane({
     primaryCtaTestId === "journey-active" ||
     journeyBusy === true;
 
-  const dialogueMessages = chat.messages.filter((m) => m.role !== "tool");
+  const dialogueMessages = chat.messages;
 
   return (
     <div
       data-testid="agent-chat"
       data-command-phase={commandPhase ?? (transport ? "idle" : "no_key")}
       data-assistant-mode={assistant.mode}
-      className="flex h-full flex-col gap-2 text-xs"
+      className="flex h-full flex-col gap-2 p-2 text-xs text-foreground"
     >
       {locked === true ? (
         <div
           data-testid="agent-chat-locked"
-          className="rounded border border-emerald-700/40 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-950"
+          className="rounded border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-900 dark:text-emerald-200"
         >
           {lockedReason ?? "方案已进入确认/施工，右栏本轮已锁定。"}
         </div>
@@ -242,9 +283,9 @@ export function AgentChatPane({
           data-primary-cta={
             primaryCtaTestId === "journey-active" ? "true" : undefined
           }
-          className="rounded border border-sky-600/40 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-950"
+          className="rounded border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-medium text-sky-900 dark:text-sky-200"
         >
-          进行中：请看对话、中间确认或三步台
+          进行中：请看对话、中间确认或工作台
         </div>
       ) : null}
       {/* C.10k：主 CTA 锚点保留（指挥面），视觉不再占一整条说明书 */}
@@ -267,15 +308,15 @@ export function AgentChatPane({
         <div
           data-testid="key-need-wizard"
           data-assistant-mode="wizard"
-          className="rounded border border-sky-600/40 bg-sky-500/10 px-2 py-1.5 text-[11px] leading-relaxed"
+          className="rounded border border-sky-500/40 bg-sky-500/10 px-2.5 py-2 text-[11px] leading-relaxed"
         >
-          <p className="font-semibold text-sky-950">
+          <p className="font-semibold text-sky-900 dark:text-sky-200">
             {keyConfigured
               ? "钥匙已就绪：直接在下方说话即可。"
-              : "还差一步：配好模型钥匙，真助手就能干活。"}
+              : "还差一步：配好模型钥匙，助手就能开始工作。"}
           </p>
           {!keyConfigured && (
-            <ol className="mt-1 list-decimal space-y-0.5 pl-4 text-sky-950/90">
+            <ol className="mt-1 list-decimal space-y-0.5 pl-4 text-sky-900/90 dark:text-sky-200/90">
               <li>点下方按钮打开设置里的「模型钥匙」</li>
               <li>粘贴钥匙并保存（不会显示在聊天里）</li>
               <li>回到这里，在下方直接说话</li>
@@ -292,7 +333,7 @@ export function AgentChatPane({
                   ? "true"
                   : undefined
               }
-              className="mt-1.5 rounded border border-sky-700/50 bg-background px-2 py-0.5 text-sky-900 hover:bg-sky-500/10"
+              className="mt-1.5 rounded border border-sky-500/50 bg-background px-2.5 py-1 text-sky-900 hover:bg-sky-500/10 dark:text-sky-200"
               onClick={onConfigureKey}
             >
               {keyConfigured ? "打开设置核对钥匙" : "去配置模型钥匙"}
@@ -329,32 +370,74 @@ export function AgentChatPane({
         </div>
       ) : null}
       <div
+        ref={messagesContainerRef}
         data-testid="chat-messages"
-        className="min-h-0 flex-1 space-y-2 overflow-auto"
+        className="min-h-0 flex-1 space-y-2 overflow-auto pr-0.5"
       >
-        {dialogueMessages.map((m) => (
-          <div
-            key={m.id}
-            data-role={m.role}
-            className={
-              m.role === "user"
-                ? "ml-6 rounded bg-primary/10 p-2"
-                : m.role === "system"
-                  ? "text-center text-[10px] opacity-60"
-                  : "whitespace-pre-wrap p-1"
-            }
-          >
-            {m.text}
-          </div>
-        ))}
+        {dialogueMessages.length === 0 && (journeyCards?.length ?? 0) === 0 ? (
+          <p className="px-2 py-6 text-center text-[11px] text-muted-foreground">
+            在这里描述需求、提出修改或核查方案。
+          </p>
+        ) : null}
+        {dialogueMessages.map((m) =>
+          m.role === "tool" && m.tool ? (
+            <details
+              key={m.id}
+              data-role="tool"
+              className="rounded border border-border bg-muted/30 px-2 py-1 text-[11px]"
+            >
+              <summary className="cursor-pointer select-none font-mono text-muted-foreground">
+                工具 · {m.tool.name}
+                {m.tool.output !== undefined
+                  ? m.tool.is_error
+                    ? " · 失败"
+                    : " · 完成"
+                  : " · 执行中…"}
+              </summary>
+              {m.tool.output !== undefined ? (
+                <pre
+                  className={`mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-background/70 p-1.5 font-mono text-[10px] ${
+                    m.tool.is_error
+                      ? "text-destructive"
+                      : "text-muted-foreground"
+                  }`}
+                >
+                  {m.tool.output}
+                </pre>
+              ) : null}
+            </details>
+          ) : m.role === "assistant" ? (
+            <div
+              key={m.id}
+              data-role="assistant"
+              className="prose-sm max-w-none break-words px-1 leading-relaxed text-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[11px] [&_ol]:list-decimal [&_ol]:pl-4 [&_pre]:my-1.5 [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:border [&_pre]:border-border [&_pre]:bg-muted/60 [&_pre]:p-2 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_ul]:list-disc [&_ul]:pl-4"
+            >
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                {m.text}
+              </ReactMarkdown>
+            </div>
+          ) : (
+            <div
+              key={m.id}
+              data-role={m.role}
+              className={
+                m.role === "user"
+                  ? "ml-6 whitespace-pre-wrap break-words rounded bg-primary/15 p-2 text-foreground"
+                  : "text-center text-[10px] text-muted-foreground"
+              }
+            >
+              {m.text}
+            </div>
+          ),
+        )}
         {(journeyCards ?? []).map((card) => (
           <div
             key={card.id}
             data-testid="journey-card"
             data-journey-kind={card.kind}
-            className="rounded border border-sky-600/40 bg-sky-500/10 p-2 text-[11px] leading-relaxed"
+            className="rounded border border-sky-500/40 bg-sky-500/10 p-2 text-[11px] leading-relaxed"
           >
-            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-sky-900/80">
+            <div className="mb-1 text-[10px] font-semibold tracking-wide text-sky-900 dark:text-sky-200">
               {card.kind === "DISPUTE"
                 ? "质疑自查"
                 : card.kind === "FAST_PATH"
@@ -363,7 +446,9 @@ export function AgentChatPane({
                     ? "需求草案"
                     : "系统"}
             </div>
-            <div className="whitespace-pre-wrap">{card.text}</div>
+            <div className="whitespace-pre-wrap text-foreground">
+              {card.text}
+            </div>
           </div>
         ))}
         {(clarificationQuestions ?? []).map((q) => (
@@ -378,8 +463,28 @@ export function AgentChatPane({
             }
           />
         ))}
+        <div ref={messagesEndRef} />
       </div>
-      {chat.error && <div className="text-destructive">{chat.error}</div>}
+      {(sendError || chat.error) && (
+        <div
+          role="alert"
+          data-testid="chat-error"
+          className="flex items-center justify-between gap-2 rounded border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] text-destructive"
+        >
+          <span className="min-w-0 break-words">{sendError ?? chat.error}</span>
+          {lastFailedText ? (
+            <button
+              type="button"
+              data-testid="chat-retry"
+              disabled={routing}
+              onClick={() => void dispatchText(lastFailedText)}
+              className="shrink-0 rounded border border-destructive/40 px-2 py-0.5 hover:bg-destructive/15 disabled:opacity-40"
+            >
+              重试
+            </button>
+          ) : null}
+        </div>
+      )}
       <div className="flex gap-1">
         <textarea
           aria-label="给 Agent 的消息"

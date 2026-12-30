@@ -414,7 +414,7 @@ export function ScopeAcceptanceBlock(props: ScopeAcceptanceBlockProps) {
       {props.policyMessage ? (
         <p
           data-testid="scope-acceptance-policy"
-          className="mb-2 rounded border border-amber-700/40 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-950"
+          className="mb-2 rounded border border-amber-700/40 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-950 dark:text-amber-200"
         >
           {props.policyMessage}
         </p>
@@ -599,7 +599,7 @@ export function ScopeAcceptanceBlock(props: ScopeAcceptanceBlockProps) {
               <button
                 type="button"
                 data-testid="scope-acceptance-sensitive-toggle"
-                className="text-left text-[11px] font-medium text-amber-950"
+                className="text-left text-[11px] font-medium text-amber-950 dark:text-amber-200"
                 onClick={() => setExpanded((v) => !v)}
               >
                 含 {pending.length} 处敏感改动

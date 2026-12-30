@@ -51,7 +51,7 @@ export function ProtectionApprovalCard({
           data-testid="protection-approve"
           disabled={busy}
           onClick={() => onDecide(card.id, "approve")}
-          className="rounded border border-emerald-600 px-3 py-1 text-xs text-emerald-700 disabled:opacity-50"
+          className="rounded border border-emerald-600 px-3 py-1 text-xs text-emerald-700 dark:text-emerald-300 disabled:opacity-50"
         >
           同意
         </button>
@@ -123,7 +123,7 @@ export function ProtectionRecommendationCard({
           data-testid="protection-rec-apply"
           disabled={busy || selected.length === 0}
           onClick={() => onApply(selected)}
-          className="rounded border border-sky-600 px-3 py-1 text-xs text-sky-700 disabled:opacity-50"
+          className="rounded border border-sky-600 px-3 py-1 text-xs text-sky-700 dark:text-sky-300 disabled:opacity-50"
         >
           锁定选中的部分
         </button>

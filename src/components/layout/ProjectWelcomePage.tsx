@@ -31,7 +31,7 @@ export function ProjectWelcomePage({
   return (
     <div
       data-testid="project-welcome-page"
-      className="mx-auto flex h-full max-w-xl flex-col justify-center gap-6 p-8"
+      className="mx-auto flex min-h-full w-full max-w-xl flex-col justify-start gap-6 p-4 sm:justify-center sm:p-8"
     >
       <WelcomePane
         repoName={repoName}
@@ -41,6 +41,7 @@ export function ProjectWelcomePage({
         }
         onOpenSupervisor={onOpenSupervisor}
         welcomeVariant={welcomeVariant}
+        compact
       />
       <OpenProjectEntry
         repoName={repoName}

@@ -1,4 +1,5 @@
 import { demoIframeProps } from "@/lib/ipc/demo-origin";
+import { sanitizeHttpUrl } from "@/lib/url-safety";
 import type { DemoPreviewLifecycleStatus } from "@/lib/ipc/frames";
 
 /**
@@ -23,7 +24,7 @@ export interface DemoPreviewPaneProps {
 }
 
 export function DemoPreviewPane(props: DemoPreviewPaneProps) {
-  const url = props.previewUrl?.trim() || null;
+  const url = sanitizeHttpUrl(props.previewUrl);
   const status = props.status ?? null;
   const running = status === "RUNNING" && url !== null;
 
@@ -62,7 +63,7 @@ export function DemoPreviewPane(props: DemoPreviewPaneProps) {
               (!running && props.allowConfirmWithoutRunning !== true)
             }
             onClick={() => props.onConfirm?.()}
-            className="rounded border border-emerald-600/50 bg-emerald-500/10 px-2 py-1 text-xs text-emerald-800 disabled:opacity-40"
+            className="rounded border border-emerald-600/50 bg-emerald-500/10 px-2 py-1 text-xs text-emerald-800 dark:text-emerald-300 disabled:opacity-40"
           >
             <span data-testid="demo-confirm-label">确认 Demo</span>
           </button>
@@ -80,7 +81,7 @@ export function DemoPreviewPane(props: DemoPreviewPaneProps) {
         </div>
       )}
 
-      {running ? (
+      {running && url ? (
         <iframe
           data-testid="demo-preview-iframe"
           className="min-h-0 flex-1 border-0 bg-background"

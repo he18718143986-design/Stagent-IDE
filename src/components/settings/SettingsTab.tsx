@@ -29,6 +29,16 @@ import {
   pickPreferredAdapterId,
   rightPaneRejectionReason,
 } from "@/lib/pick-chat-adapter";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 /**
  * 设置页（中央 Tab）。
@@ -125,6 +135,7 @@ function VaultSecretsPanel({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
 
   const refresh = async () => {
     if (!connected) {
@@ -186,13 +197,15 @@ function VaultSecretsPanel({
       <div className="flex flex-wrap items-center gap-2">
         <input
           data-testid="vault-secret-name"
+          aria-label="密钥变量名"
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="变量名，如 DEPLOY_TOKEN"
-          className="w-40 rounded border border-border bg-background px-2 py-1 outline-none"
+          className="w-52 max-w-full rounded border border-border bg-background px-2 py-1 outline-none"
         />
         <input
           data-testid="vault-secret-value"
+          aria-label="密钥值"
           type="password"
           autoComplete="off"
           value={value}
@@ -228,7 +241,7 @@ function VaultSecretsPanel({
                 type="button"
                 data-testid={`vault-secret-delete-${n}`}
                 disabled={busy || !connected}
-                onClick={() => void remove(n)}
+                onClick={() => setPendingDelete(n)}
                 className="rounded border border-border px-2 py-0.5 hover:bg-accent disabled:opacity-40"
               >
                 删除
@@ -238,7 +251,10 @@ function VaultSecretsPanel({
         </ul>
       )}
       {message ? (
-        <p className="text-emerald-700" data-testid="vault-secret-message">
+        <p
+          className="text-emerald-700 dark:text-emerald-400"
+          data-testid="vault-secret-message"
+        >
           {message}
         </p>
       ) : null}
@@ -251,6 +267,36 @@ function VaultSecretsPanel({
           {err}
         </p>
       ) : null}
+      <AlertDialog
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open && !busy) setPendingDelete(null);
+        }}
+      >
+        <AlertDialogContent data-testid="vault-delete-confirm-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>确定删除密钥？</AlertDialogTitle>
+            <AlertDialogDescription>
+              将从本机保险库删除密钥「{pendingDelete}
+              」，依赖它的发布或外网任务可能需要重新配置。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>取消</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={busy}
+              data-testid="vault-delete-confirm-btn"
+              onClick={() => {
+                const target = pendingDelete;
+                setPendingDelete(null);
+                if (target) void remove(target);
+              }}
+            >
+              确认删除
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -392,6 +438,7 @@ export function SettingsTab({
             <Row label="地址">
               <input
                 data-testid="daemon-url"
+                aria-label="后台服务地址"
                 value={draft.baseUrl}
                 onChange={(e) =>
                   setDraft({ ...draft, baseUrl: e.target.value })
@@ -402,6 +449,7 @@ export function SettingsTab({
             <Row label="会话凭证">
               <input
                 data-testid="session-token"
+                aria-label="会话凭证"
                 type="password"
                 value={draft.token}
                 // 边输边归一：换行/全角空格/零宽字符/多余的 "Bearer " 前缀立刻消失，
@@ -491,8 +539,8 @@ export function SettingsTab({
                   !connected
                     ? "rounded bg-muted px-2 text-muted-foreground opacity-60"
                     : enforced
-                      ? "rounded bg-green-100 px-2 text-green-800"
-                      : "rounded bg-yellow-100 px-2 text-yellow-800"
+                      ? "rounded bg-emerald-500/15 px-2 text-emerald-700 dark:text-emerald-300"
+                      : "rounded bg-amber-500/15 px-2 text-amber-800 dark:text-amber-300"
                 }
               >
                 {!connected
@@ -560,7 +608,7 @@ export function SettingsTab({
                 data-testid="undo-round"
                 disabled={undoBusy}
                 onClick={onUndoRound}
-                className="flex items-center gap-1 rounded border border-amber-500/50 px-2 py-1 text-amber-700 hover:bg-amber-500/10 disabled:opacity-50"
+                className="flex items-center gap-1 rounded border border-amber-500/50 px-2 py-1 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 disabled:opacity-50"
               >
                 <RotateCcw className="h-3 w-3" /> 撤销本轮改动
               </button>

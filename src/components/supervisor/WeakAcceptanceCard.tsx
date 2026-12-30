@@ -40,7 +40,7 @@ export function WeakAcceptanceCard({
           data-testid="weak-acceptance-request-supplement"
           disabled={!canSend || busy || !onRequestSupplement}
           onClick={onRequestSupplement}
-          className="rounded border border-amber-700 bg-amber-500/20 px-3 py-1.5 text-xs font-medium text-amber-950 disabled:opacity-40"
+          className="rounded border border-amber-600/60 bg-amber-500/20 px-3 py-1.5 text-xs font-medium text-amber-950 dark:text-amber-200 hover:bg-amber-500/30 disabled:opacity-40"
         >
           {busy ? "正在发送…" : "请 Supervisor 补充验收条件"}
         </button>

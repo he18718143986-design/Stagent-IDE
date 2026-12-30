@@ -573,7 +573,7 @@ export function SchemeReviewPane(props: SchemeReviewPaneProps) {
           完整度 {scheme.completeness}%
         </span>
         {frozen ? (
-          <span className="rounded bg-emerald-600/15 px-2 py-0.5 text-[10px] text-emerald-800">
+          <span className="rounded bg-emerald-600/15 px-2 py-0.5 text-[10px] text-emerald-800 dark:text-emerald-300">
             已确认 · Spec 已冻结
           </span>
         ) : null}
@@ -663,7 +663,7 @@ export function SchemeReviewPane(props: SchemeReviewPaneProps) {
           data-testid="scheme-conflicts"
           className="mb-3 rounded border border-amber-700/40 bg-amber-500/10 p-3"
         >
-          <h3 className="mb-2 text-xs font-semibold text-amber-950">
+          <h3 className="mb-2 text-xs font-semibold text-amber-950 dark:text-amber-200">
             需要你抉择的冲突（{openConflicts} 条未决）
           </h3>
           <ul className="space-y-3">
@@ -717,7 +717,9 @@ export function SchemeReviewPane(props: SchemeReviewPaneProps) {
                 <span className="text-muted-foreground">{d.label}</span>
                 <span className="font-medium">{d.recommended}</span>
                 {d.confirmed ? (
-                  <span className="text-[10px] text-emerald-700">已确认</span>
+                  <span className="text-[10px] text-emerald-700 dark:text-emerald-300">
+                    已确认
+                  </span>
                 ) : (
                   <button
                     type="button"
@@ -792,7 +794,7 @@ export function SchemeReviewPane(props: SchemeReviewPaneProps) {
         />
       ) : null}
 
-      {props.demoUrl ? (
+      {props.demoUrl && /^https?:\/\//i.test(props.demoUrl.trim()) ? (
         <section
           data-testid="scheme-demo-embed"
           className="mb-3 overflow-hidden rounded border border-border"
@@ -802,7 +804,7 @@ export function SchemeReviewPane(props: SchemeReviewPaneProps) {
           </div>
           <iframe
             title="方案 Demo"
-            src={props.demoUrl}
+            src={props.demoUrl.trim()}
             className="h-56 w-full bg-background"
             sandbox="allow-scripts"
           />
@@ -840,7 +842,9 @@ export function SchemeReviewPane(props: SchemeReviewPaneProps) {
           data-testid="scheme-demo-failed"
           className="mb-3 rounded border border-rose-700/40 bg-rose-500/10 p-2 text-[11px]"
         >
-          <p className="font-medium text-rose-900">Demo 生成失败。</p>
+          <p className="font-medium text-rose-900 dark:text-rose-200">
+            Demo 生成失败。
+          </p>
           <div className="mt-1.5 flex flex-wrap gap-2">
             <button
               type="button"
@@ -893,7 +897,7 @@ export function SchemeReviewPane(props: SchemeReviewPaneProps) {
       {!frozen && demoConfirmed ? (
         <p
           data-testid="scheme-demo-confirmed"
-          className="mb-3 rounded border border-emerald-700/30 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-900"
+          className="mb-3 rounded border border-emerald-700/30 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-900 dark:text-emerald-200"
         >
           {demoGate.status === "degraded_flowcard"
             ? "已接受流程图降级，确认方案时会复述风险。"
@@ -924,7 +928,7 @@ export function SchemeReviewPane(props: SchemeReviewPaneProps) {
       {props.handoffCardText ? (
         <section
           data-testid="handoff-started-card"
-          className="mt-3 rounded border border-emerald-700/40 bg-emerald-500/10 p-3 text-xs leading-relaxed text-emerald-950"
+          className="mt-3 rounded border border-emerald-700/40 bg-emerald-500/10 p-3 text-xs leading-relaxed text-emerald-950 dark:text-emerald-200"
         >
           {props.handoffCardText}
         </section>
@@ -959,7 +963,7 @@ export function SchemeReviewPane(props: SchemeReviewPaneProps) {
         !props.handoffStep ? (
           <p
             data-testid="scheme-confirm-blocked"
-            className="mb-2 text-[11px] text-amber-800"
+            className="mb-2 text-[11px] text-amber-800 dark:text-amber-300"
           >
             {confirmation.message}
           </p>
@@ -992,7 +996,7 @@ export function SchemeReviewPane(props: SchemeReviewPaneProps) {
                       idx === current
                         ? "font-medium text-foreground"
                         : idx < current
-                          ? "text-emerald-800"
+                          ? "text-emerald-800 dark:text-emerald-300"
                           : "text-muted-foreground"
                     }
                   >

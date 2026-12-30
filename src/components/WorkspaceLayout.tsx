@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { WorkspaceHeader } from "./WorkspaceHeader";
 import { FileTree } from "./FileTree";
 import { SplitPaneContainer } from "./SplitPaneContainer";
@@ -203,14 +203,35 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps) {
     props.defaultOpenStudio ? STUDIO_TAB_ID : null,
   );
   const [split, setSplit] = useState(false);
-  // 面板折叠状态（默认：左开、右开、终端收起）
-  const [leftOpen, setLeftOpen] = useState(true);
-  const [rightOpen, setRightOpen] = useState(true);
+  // FE-018：窄屏（<1024px）自动收起双侧栏，避免挤压中栏编辑区
+  const [leftOpen, setLeftOpen] = useState(() =>
+    typeof window === "undefined" ? true : window.innerWidth >= 1024,
+  );
+  const [rightOpen, setRightOpen] = useState(() =>
+    typeof window === "undefined" ? true : window.innerWidth >= 1180,
+  );
   const [terminalOpen, setTerminalOpen] = useState(false);
+  const [isCompact, setIsCompact] = useState(() =>
+    typeof window === "undefined" ? false : window.innerWidth < 1024,
+  );
   /** C.10e：顶栏「切换项目」强制回到欢迎页（开项目主阵地） */
   const [forceProjectWelcome, setForceProjectWelcome] = useState(false);
-  const left = useResizablePanel({ initial: 260, side: "left" });
-  const right = useResizablePanel({ initial: 340, side: "right", min: 280 });
+  const lastAutoOpenedRef = useRef<string | null>(null);
+  const left = useResizablePanel({ initial: 248, side: "left" });
+  const right = useResizablePanel({ initial: 328, side: "right", min: 260 });
+
+  useEffect(() => {
+    const onResize = () => {
+      const compact = window.innerWidth < 1024;
+      setIsCompact(compact);
+      if (compact) {
+        setLeftOpen(false);
+        setRightOpen(false);
+      }
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   const openTab = (tab: Tab) => {
     setForceProjectWelcome(false);
@@ -300,6 +321,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps) {
   };
 
   const openRelease = () => {
+    // FE-004：退出欢迎态并允许关闭发布页签
+    setForceProjectWelcome(false);
     setTabs((t) =>
       t.some((x) => x.id === RELEASE_TAB_ID)
         ? t
@@ -309,6 +332,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps) {
               id: RELEASE_TAB_ID,
               title: "发布",
               system: true,
+              closable: true,
             },
           ],
     );
@@ -334,7 +358,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps) {
     setRightOpen(true);
   }, [closeSettingsReq]);
 
-  // C.9d + C.10a：三步台/保护确认进行中 → 保持 Studio 打开（关了也会再开，避免空让路壳）
+  // FE-003：仅在相位/CTA 首次进入目标态时自动打开一次 Studio；用户主动切走 Tab 后不再强拉回去
   const progressCta = props.commandSurface?.primaryCtaTestId;
   const progressPhase = props.commandSurface?.phase;
   const progressCtaTyped: InProgressCta | undefined =
@@ -344,11 +368,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps) {
       ? progressCta
       : undefined;
   useEffect(() => {
-    if (progressPhase !== "in_progress") return;
+    if (progressPhase !== "in_progress") {
+      lastAutoOpenedRef.current = null;
+      return;
+    }
     if (!shouldAutoOpenStudioForProgress(progressCtaTyped)) return;
+    const key = `${progressPhase}:${progressCtaTyped}`;
+    if (lastAutoOpenedRef.current === key) return;
+    lastAutoOpenedRef.current = key;
     openStudio();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 相位/CTA/关台后仍要接到三步台
-  }, [progressPhase, progressCtaTyped, activeTab]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅随相位/CTA 跃迁触发一次
+  }, [progressPhase, progressCtaTyped]);
 
   const studio = (
     <div
@@ -494,20 +524,20 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps) {
         <div
           data-testid="main-tree-warning"
           role="alert"
-          className="bg-yellow-50 px-3 py-1 text-sm text-yellow-900"
+          className="border-b border-amber-500/40 bg-amber-500/10 px-3 py-1 text-xs text-amber-900 dark:text-amber-200"
         >
           你正在查看主工作树，合同 {contract!.contractId} 的改动在 Worktree 里（
           {EXECUTION_STATUS_LABEL[contract!.status]}）。
           <button
             type="button"
-            className="ml-2 underline"
+            className="ml-2 underline hover:opacity-80"
             onClick={() => setOnMainTree(false)}
           >
             回到 Worktree
           </button>
         </div>
       )}
-      <div className="flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <ActivityBar
           explorerOpen={leftOpen}
           onToggleExplorer={() => setLeftOpen((v) => !v)}
@@ -525,8 +555,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps) {
           <>
             <aside
               data-testid="left-column"
-              style={{ width: left.width }}
-              className="flex shrink-0 flex-col border-r"
+              style={isCompact ? undefined : { width: left.width }}
+              className={
+                isCompact
+                  ? "absolute inset-y-0 left-12 z-30 flex w-[min(280px,calc(100vw-3rem))] shrink-0 flex-col border-r border-border bg-card shadow-lg"
+                  : "flex shrink-0 flex-col border-r border-border bg-card/40"
+              }
             >
               {bound && !onMainTree && (
                 <button
@@ -606,15 +640,26 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps) {
               {CHAT_VS_EDIT_PLAIN}
             </p>
           ) : null}
-          <div role="tablist" className="flex gap-1 border-b px-2 text-sm">
+          <div
+            role="tablist"
+            className="flex items-center gap-1 overflow-x-auto border-b border-border bg-card/40 px-2 text-xs"
+          >
             {tabs.map((t) => (
-              <span key={t.id} className="flex items-center">
+              <span
+                key={t.id}
+                className={`flex shrink-0 items-center rounded-t px-1.5 py-1 ${
+                  t.id === activeTab
+                    ? "border-b-2 border-primary bg-background text-foreground"
+                    : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+                }`}
+              >
                 <button
+                  type="button"
                   role="tab"
                   aria-selected={t.id === activeTab}
                   data-system={t.system ? "true" : undefined}
                   onClick={() => setActiveTab(t.id)}
-                  className={t.id === activeTab ? "font-medium" : "opacity-70"}
+                  className={`whitespace-nowrap ${t.id === activeTab ? "font-medium" : ""}`}
                 >
                   {t.title}
                 </button>
@@ -625,7 +670,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps) {
                     aria-label={`关闭 ${t.title}`}
                     title={`关闭 ${t.title}`}
                     onClick={() => closeTab(t.id)}
-                    className="ml-1 rounded px-1 text-xs opacity-50 hover:bg-accent hover:opacity-100"
+                    className="ml-1 rounded px-1 text-xs opacity-60 hover:bg-accent hover:opacity-100"
                   >
                     ×
                   </button>
@@ -635,11 +680,32 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps) {
             <button
               type="button"
               data-testid="toggle-split"
-              className="ml-auto"
+              aria-pressed={split}
+              className="ml-auto shrink-0 whitespace-nowrap rounded border border-border px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
               onClick={() => {
-                setSplit((s) => !s);
-                openStudio();
-                if (lastFile) setActiveTab(lastFile);
+                setSplit((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setForceProjectWelcome(false);
+                    setTabs((t) =>
+                      t.some((x) => x.id === STUDIO_TAB_ID)
+                        ? t
+                        : [
+                            ...t,
+                            {
+                              id: STUDIO_TAB_ID,
+                              title: WORKBENCH_LABEL.studio,
+                              system: true,
+                              closable: true,
+                            },
+                          ],
+                    );
+                    if (!activeTab) {
+                      setActiveTab(lastFile ?? STUDIO_TAB_ID);
+                    }
+                  }
+                  return next;
+                });
               }}
             >
               {split ? "取消分屏" : "分屏对照"}
@@ -698,8 +764,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps) {
             />
             <aside
               data-testid="right-column"
-              style={{ width: right.width }}
-              className="flex shrink-0 flex-col border-l"
+              style={isCompact ? undefined : { width: right.width }}
+              className={
+                isCompact
+                  ? "absolute inset-y-0 right-0 z-30 flex w-[min(340px,calc(100vw-3rem))] shrink-0 flex-col border-l border-border bg-card shadow-lg"
+                  : "flex shrink-0 flex-col border-l border-border bg-card/40"
+              }
             >
               <header className="flex items-center gap-2 border-b px-2 py-1 text-xs">
                 <span className="font-semibold">AI 对话</span>

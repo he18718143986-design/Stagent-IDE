@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, FilePlus, FolderPlus } from "lucide-react";
 import type { FileNode } from "./workspace-types";
 import {
@@ -245,10 +245,53 @@ export function FileTree({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const initializedRootRef = useRef<string | null>(
+    nodes.length > 0 ? rootLabel : null,
+  );
+
+  const showToast = (msg: string, ms = 2500) => {
+    setToast(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => setToast(null), ms);
+  };
 
   useEffect(() => {
-    setExpanded(initialExpandedDirPaths(nodes));
-  }, [nodes]);
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (nodes.length === 0) return;
+    if (initializedRootRef.current !== rootLabel) {
+      initializedRootRef.current = rootLabel;
+      setExpanded(initialExpandedDirPaths(nodes));
+      return;
+    }
+    // 保留用户已展开/折叠的状态，仅剔除已不存在的目录路径
+    const validDirs = new Set<string>();
+    const collect = (list: FileNode[]) => {
+      for (const n of list) {
+        if (n.children) {
+          validDirs.add(n.path);
+          collect(n.children);
+        }
+      }
+    };
+    collect(nodes);
+    setExpanded((prev) => {
+      const next = new Set<string>();
+      for (const p of prev) {
+        if (validDirs.has(p)) next.add(p);
+      }
+      return next.size === prev.size ? prev : next;
+    });
+  }, [nodes, rootLabel]);
 
   const hasOps = Boolean(onDelete || onCreate || onRename || onReveal);
 
@@ -340,11 +383,9 @@ export function FileTree({
     const abs = absoluteRepoPath(rootLabel, relPath);
     try {
       await navigator.clipboard.writeText(abs);
-      setToast(`已复制：${abs}`);
-      window.setTimeout(() => setToast(null), 2500);
+      showToast(`已复制：${abs}`, 2500);
     } catch {
-      setToast("复制失败，请手动选中路径复制。");
-      window.setTimeout(() => setToast(null), 2500);
+      showToast("复制失败，请手动选中路径复制。", 2500);
     }
   };
 
@@ -354,8 +395,7 @@ export function FileTree({
     try {
       await onReveal(relPath);
     } catch (err) {
-      setToast((err as Error).message || "无法在 Finder 中显示");
-      window.setTimeout(() => setToast(null), 3500);
+      showToast((err as Error).message || "无法在 Finder 中显示", 3500);
     }
   };
 
@@ -495,6 +535,8 @@ export function FileTree({
       {toast ? (
         <p
           data-testid="file-tree-toast"
+          role="status"
+          aria-live="polite"
           className="border-t px-2 py-1 text-xs text-muted-foreground"
         >
           {toast}

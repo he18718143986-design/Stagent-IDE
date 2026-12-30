@@ -12,6 +12,16 @@ import {
   runRelease,
 } from "@/lib/daemon-api";
 import type { ReleaseRecord, ReleaseTargetConfig } from "@/lib/release/release";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { LiveIncidentCard } from "./LiveIncidentCard";
 
 export interface ReleasePaneProps {
@@ -42,6 +52,9 @@ export function ReleasePane(props: ReleasePaneProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<
+    { kind: "publish" } | { kind: "rollback"; releaseId: string } | null
+  >(null);
 
   const refresh = useCallback(async () => {
     if (!connected) {
@@ -58,13 +71,13 @@ export function ReleasePane(props: ReleasePaneProps) {
         ),
       );
       setError(null);
-      if (!targetId && res.targets[0]) {
-        setTargetId(res.targets[0].target_id);
+      if (res.targets[0]) {
+        setTargetId((cur) => cur || res.targets[0]!.target_id);
       }
     } catch (e) {
       setError((e as Error).message);
     }
-  }, [conn, connected, targetId]);
+  }, [conn, connected]);
 
   useEffect(() => {
     void refresh();
@@ -133,8 +146,14 @@ export function ReleasePane(props: ReleasePaneProps) {
         className="space-y-2 rounded border border-border p-3"
       >
         <div className="flex flex-wrap items-center gap-2">
-          <label className="text-xs text-muted-foreground">目标</label>
+          <label
+            htmlFor="release-target-select"
+            className="text-xs text-muted-foreground"
+          >
+            目标
+          </label>
           <select
+            id="release-target-select"
             data-testid="release-target"
             value={targetId}
             onChange={(e) => setTargetId(e.target.value)}
@@ -153,13 +172,19 @@ export function ReleasePane(props: ReleasePaneProps) {
               ))
             )}
           </select>
-          <label className="text-xs text-muted-foreground">提交</label>
+          <label
+            htmlFor="release-commit-input"
+            className="text-xs text-muted-foreground"
+          >
+            提交
+          </label>
           <input
+            id="release-commit-input"
             data-testid="release-commit-sha"
             value={commitSha}
             onChange={(e) => setCommitSha(e.target.value)}
             placeholder="保护分支上的 commit SHA"
-            className="w-64 rounded border border-border bg-background px-2 py-1 font-mono text-xs"
+            className="w-64 max-w-full rounded border border-border bg-background px-2 py-1 font-mono text-xs"
             disabled={busy}
           />
           <button
@@ -168,7 +193,7 @@ export function ReleasePane(props: ReleasePaneProps) {
             disabled={
               busy || !connected || !targetId || commitSha.trim().length < 7
             }
-            onClick={() => void publish()}
+            onClick={() => setPendingAction({ kind: "publish" })}
             className="rounded bg-primary px-3 py-1 text-primary-foreground disabled:opacity-40"
           >
             {busy
@@ -249,8 +274,13 @@ export function ReleasePane(props: ReleasePaneProps) {
                       type="button"
                       data-testid={`release-rollback-${r.release_id}`}
                       disabled={busy || !connected}
-                      onClick={() => void onRollback(r.release_id)}
-                      className="rounded border border-border px-2 py-0.5 text-xs disabled:opacity-40"
+                      onClick={() =>
+                        setPendingAction({
+                          kind: "rollback",
+                          releaseId: r.release_id,
+                        })
+                      }
+                      className="rounded border border-border px-2 py-0.5 text-xs hover:bg-accent disabled:opacity-40"
                     >
                       回滚到上一版
                     </button>
@@ -283,6 +313,52 @@ export function ReleasePane(props: ReleasePaneProps) {
           </ul>
         )}
       </section>
+
+      <AlertDialog
+        open={pendingAction !== null}
+        onOpenChange={(open) => {
+          if (!open && !busy) setPendingAction(null);
+        }}
+      >
+        <AlertDialogContent data-testid="release-confirm-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {pendingAction?.kind === "rollback"
+                ? "确认回滚版本？"
+                : "确认发起发布？"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingAction?.kind === "rollback"
+                ? `即将把发布 ${pendingAction.releaseId} 回滚到上一稳定版本，请确认当前变更窗口允许回滚。`
+                : `即将把提交 ${commitSha.trim().slice(0, 12)} 发布到「${selected ? labelOf(selected) : targetId}」。`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={busy}
+              data-testid="release-confirm-cancel"
+            >
+              取消
+            </AlertDialogCancel>
+            <AlertDialogAction
+              disabled={busy}
+              data-testid="release-confirm-submit"
+              onClick={() => {
+                const action = pendingAction;
+                setPendingAction(null);
+                if (!action) return;
+                if (action.kind === "publish") {
+                  void publish();
+                } else {
+                  void onRollback(action.releaseId);
+                }
+              }}
+            >
+              {pendingAction?.kind === "rollback" ? "确认回滚" : "确认发布"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

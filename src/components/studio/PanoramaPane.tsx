@@ -196,7 +196,7 @@ export function PanoramaPane(props: PanoramaPaneProps) {
             disabled={props.confirmPrototypeBusy}
             aria-busy={props.confirmPrototypeBusy}
             onClick={props.onConfirmPrototype}
-            className="rounded border border-emerald-600/40 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-900 hover:bg-emerald-100 disabled:cursor-wait disabled:opacity-70"
+            className="rounded border border-emerald-600/40 bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-900 dark:text-emerald-200 hover:bg-emerald-500/25 disabled:cursor-wait disabled:opacity-70"
           >
             {props.confirmPrototypeBusy ? "正在建图…" : "确认原型并建图"}
           </button>
@@ -259,7 +259,7 @@ function BaselineSection(props: {
         <div
           data-testid="panorama-baseline-dirty"
           role="status"
-          className="mb-2 rounded border border-amber-400/50 bg-amber-50 px-2.5 py-2 text-[11px] leading-relaxed text-amber-950"
+          className="mb-2 rounded border border-amber-400/50 bg-amber-500/15 px-2.5 py-2 text-[11px] leading-relaxed text-amber-950 dark:text-amber-200"
         >
           {dirty!.steward_message}
         </div>
@@ -339,7 +339,7 @@ function BaselineSection(props: {
             data-testid="panorama-baseline-accept"
             disabled={props.acceptBusy || props.scanning}
             onClick={props.onAccept}
-            className="rounded border border-sky-600/40 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-950 hover:bg-sky-100 disabled:opacity-60"
+            className="rounded border border-sky-600/40 bg-sky-500/15 px-2.5 py-1 text-xs font-medium text-sky-950 dark:text-sky-200 hover:bg-sky-500/25 disabled:opacity-60"
           >
             {props.acceptLabel}
           </button>

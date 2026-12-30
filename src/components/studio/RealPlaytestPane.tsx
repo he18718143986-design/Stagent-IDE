@@ -1,4 +1,5 @@
 import { realPlaytestIframeProps } from "@/lib/ipc/real-preview-origin";
+import { sanitizeHttpUrl } from "@/lib/url-safety";
 import type { RealPlaytestLifecycleStatus } from "@/lib/ipc/frames";
 
 /**
@@ -64,7 +65,8 @@ function describePreviewBlock(rawMessage: string | null | undefined): {
 }
 
 export function RealPlaytestPane(props: RealPlaytestPaneProps) {
-  const url = props.previewUrl?.trim() || null;
+  const url = sanitizeHttpUrl(props.previewUrl);
+  const safeProductHint = sanitizeHttpUrl(props.productHint);
   const status = props.status ?? null;
   const running = status === "RUNNING" && url !== null;
   const blocked = status === "ERROR" || Boolean(props.errorMessage?.trim());
@@ -93,7 +95,7 @@ export function RealPlaytestPane(props: RealPlaytestPaneProps) {
               data-testid="real-playtest-open-external"
               href={url}
               target="_blank"
-              rel="noreferrer"
+              rel="noreferrer noopener"
               className="rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
             >
               在浏览器打开
@@ -176,17 +178,17 @@ export function RealPlaytestPane(props: RealPlaytestPaneProps) {
           <p className="max-w-md leading-relaxed">
             真机预览需要隔离的容器宿主及候选身份核验通过后才能运行。未配置隔离环境时将保持严格阻断，不回退宿主机执行，也不生成占位试玩桩。
           </p>
-          {props.productHint?.trim() ? (
+          {safeProductHint ? (
             <p className="max-w-md text-[11px] leading-relaxed">
               若当前合同已合入，也可直接打开已运行的业务成品{" "}
               <a
                 data-testid="real-playtest-product-hint"
-                href={props.productHint.trim()}
+                href={safeProductHint}
                 target="_blank"
-                rel="noreferrer"
+                rel="noreferrer noopener"
                 className="text-foreground underline"
               >
-                {props.productHint.trim()}
+                {safeProductHint}
               </a>
               。
             </p>

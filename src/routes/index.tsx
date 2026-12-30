@@ -155,6 +155,16 @@ import { PlainContractAuthorizeCard } from "@/components/supervisor/PlainContrac
 import { ScopePausedDialog } from "@/components/supervisor/ScopePausedDialog";
 import { DesignDependencySurpriseCard } from "@/components/supervisor/DesignDependencySurpriseCard";
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
   formatClarificationDefaultsSummary,
   type ClarificationRound,
   type ClarificationSessionState,
@@ -489,6 +499,43 @@ function Console() {
   const [repoRoot, setRepoRoot] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    destructive?: boolean;
+  } | null>(null);
+  const confirmResolverRef = useRef<((accepted: boolean) => void) | null>(null);
+  const requestConfirm = useCallback(
+    (opts: {
+      title: string;
+      description: string;
+      confirmLabel: string;
+      destructive?: boolean;
+    }): Promise<boolean> =>
+      new Promise((resolve) => {
+        if (confirmResolverRef.current) {
+          confirmResolverRef.current(false);
+        }
+        confirmResolverRef.current = resolve;
+        setPendingConfirm(opts);
+      }),
+    [],
+  );
+  const settleConfirm = useCallback((accepted: boolean) => {
+    const resolve = confirmResolverRef.current;
+    confirmResolverRef.current = null;
+    setPendingConfirm(null);
+    resolve?.(accepted);
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (confirmResolverRef.current) {
+        confirmResolverRef.current(false);
+        confirmResolverRef.current = null;
+      }
+    };
+  }, []);
   const [contracts, setContracts] = useState<SoftwareContract[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [evidence, setEvidence] = useState<EvidenceBundle | null>(null);
@@ -1322,9 +1369,13 @@ function Console() {
 
   const onUndoRound = useCallback(async () => {
     // 白话确认：必须写明「这期间你手动改的也会一起撤销」（P1 卡核心目标 9）
-    const ok = window.confirm(
-      "回到这轮开始前的样子？这轮改过的文件会恢复；这期间你自己手动改的部分也会一起撤销。（只撤 AI、保留手改的能力以后再做）",
-    );
+    const ok = await requestConfirm({
+      title: "撤销本轮改动？",
+      description:
+        "回到这轮开始前的样子？这轮改过的文件会恢复；这期间你自己手动改的部分也会一起撤销。（只撤 AI、保留手改的能力以后再做）",
+      confirmLabel: "确认撤销",
+      destructive: true,
+    });
     if (!ok) return;
     setProtectionBusy(true);
     try {
@@ -1340,7 +1391,7 @@ function Console() {
     } finally {
       setProtectionBusy(false);
     }
-  }, [conn, refresh]);
+  }, [conn, refresh, requestConfirm]);
 
   // 右栏会话：CHAT_EVENT 经同一条 WS 推送，这里做一个简单的订阅分发
   const chatListeners = useRef(new Set<(e: ChatEvent) => void>());
@@ -3074,7 +3125,11 @@ function Console() {
         // MANUAL 节点必须经过独立的 UI 明确确认；取消时完全不提交 verify。
         const manualApproved =
           node.verification_mode === "MANUAL"
-            ? window.confirm(`确认已完成此人工检查：${node.title}？`)
+            ? await requestConfirm({
+                title: "确认人工检查已完成？",
+                description: `确认已完成此人工检查：${node.title}？`,
+                confirmLabel: "确认完成",
+              })
             : false;
         if (node.verification_mode === "MANUAL" && !manualApproved) return;
 
@@ -3105,7 +3160,7 @@ function Console() {
         setGraphActionBusy(false);
       }
     },
-    [conn, taskGraph],
+    [conn, requestConfirm, taskGraph],
   );
 
   /**
@@ -3483,15 +3538,31 @@ function Console() {
                 selected.lifecycle_state === "ABORTED"
               }
               onClick={() => {
-                const confirmed = window.confirm(
-                  `确认中止合同 ${selected.contract_id}？\n` +
-                    "在途进程将被强杀，Worktree 与任务分支会被清理，合同进入终态 ABORTED，不可撤销。",
-                );
-                if (!confirmed) return;
-                void runAction("abort", async () => {
-                  await abortContract(conn, selected.contract_id, "local-user");
-                  setEvidence(null);
-                });
+                void (async () => {
+                  const confirmed = await requestConfirm({
+                    title:
+                      selected.lifecycle_state === "PENDING_APPROVAL"
+                        ? "确认驳回合同？"
+                        : "确认中止任务？",
+                    description:
+                      `确认中止合同 ${selected.contract_id}？` +
+                      "在途进程将被强杀，Worktree 与任务分支会被清理，合同进入终态 ABORTED，不可撤销。",
+                    confirmLabel:
+                      selected.lifecycle_state === "PENDING_APPROVAL"
+                        ? "确认驳回"
+                        : "确认中止",
+                    destructive: true,
+                  });
+                  if (!confirmed) return;
+                  void runAction("abort", async () => {
+                    await abortContract(
+                      conn,
+                      selected.contract_id,
+                      "local-user",
+                    );
+                    setEvidence(null);
+                  });
+                })();
               }}
               className="flex items-center gap-1 rounded border border-destructive/50 px-3 py-1.5 text-xs text-destructive hover:bg-destructive/10 disabled:opacity-40"
             >
@@ -3794,6 +3865,40 @@ function Console() {
           }}
           onDismiss={() => setDesignDepSurprise(null)}
         />
+        <AlertDialog
+          open={pendingConfirm !== null}
+          onOpenChange={(open) => {
+            if (!open) settleConfirm(false);
+          }}
+        >
+          <AlertDialogContent data-testid="console-confirm-dialog">
+            <AlertDialogHeader>
+              <AlertDialogTitle>{pendingConfirm?.title}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {pendingConfirm?.description}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel
+                data-testid="console-confirm-cancel"
+                onClick={() => settleConfirm(false)}
+              >
+                取消
+              </AlertDialogCancel>
+              <AlertDialogAction
+                data-testid="console-confirm-accept"
+                className={
+                  pendingConfirm?.destructive
+                    ? "bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                    : undefined
+                }
+                onClick={() => settleConfirm(true)}
+              >
+                {pendingConfirm?.confirmLabel ?? "确认"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
         <WorkspaceLayout
           repoName={repoName}
@@ -4135,7 +4240,7 @@ function Console() {
                 <div
                   data-testid="evidence-stale-banner"
                   role="alert"
-                  className="border-b border-amber-500/40 bg-amber-500/10 px-3 py-1 text-xs text-amber-800"
+                  className="border-b border-amber-500/40 bg-amber-500/10 px-3 py-1 text-xs text-amber-800 dark:text-amber-300"
                 >
                   ⚠
                   代码在验证之后被改动过，之前的验收证据已失效（STALE），请重新「执行验证」后再合并。
@@ -4249,21 +4354,26 @@ function Console() {
               {undoInfo && (
                 <div
                   data-testid="undo-info"
-                  className="border-b border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-xs text-emerald-700"
+                  className="border-b border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-xs text-emerald-700 dark:text-emerald-300"
                 >
                   {undoInfo}
                 </div>
               )}
               {error && (
-                <div className="border-b border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs text-destructive">
-                  {error}
+                <div
+                  role="alert"
+                  className="border-b border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs text-destructive"
+                >
+                  {/failed to fetch/i.test(error)
+                    ? `无法连接本机后台服务（${conn.baseUrl}）。请确认服务已启动，或在左下角「设置」中检查地址与访问钥匙。`
+                    : error}
                 </div>
               )}
 
               {stream.alerts.length > 0 && (
                 <div
                   data-testid="scope-alerts"
-                  className="space-y-1 border-b border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-700"
+                  className="space-y-1 border-b border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-800 dark:text-amber-300"
                 >
                   {stream.alerts.map((alert) => (
                     <div key={alert.id} className="flex items-center gap-2">
@@ -4276,8 +4386,9 @@ function Console() {
                         {alert.contractId.slice(-8)}
                       </span>
                       <button
+                        type="button"
                         onClick={() => stream.dismissAlert(alert.id)}
-                        className="ml-auto shrink-0 px-1 text-amber-700/70 hover:text-amber-900"
+                        className="ml-auto shrink-0 px-1 text-amber-800/70 hover:text-amber-950 dark:text-amber-300/70 dark:hover:text-amber-100"
                       >
                         ×
                       </button>
@@ -4646,9 +4757,11 @@ function Console() {
             />
           }
           footer={
-            <footer className="flex h-6 items-center gap-4 bg-primary px-3 text-xs text-primary-foreground">
-              <span>本机服务：{conn.baseUrl}</span>
-              <span className="ml-auto">v0.1 · 有证据才合入</span>
+            <footer className="flex h-6 items-center gap-4 border-t border-border bg-card px-3 text-[11px] text-muted-foreground">
+              <span className="truncate">本机服务：{conn.baseUrl}</span>
+              <span className="ml-auto shrink-0 whitespace-nowrap">
+                v0.1 · 有证据才合入
+              </span>
             </footer>
           }
         />
@@ -4770,15 +4883,16 @@ export function ModelKeyPanel({
         <li>选择供应商并确认模型名；自定义供应商需填写 Base URL</li>
         <li>点「保存」→ 状态变成「已就绪」，再回右侧开新会话</li>
       </ol>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="grid grid-cols-[5rem_1fr] items-center gap-2">
         <span className="text-muted-foreground">模型钥匙</span>
         <input
+          aria-label="模型钥匙"
           type="password"
           autoComplete="off"
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
           placeholder={ready ? "已就绪（重新输入可覆盖）" : "粘贴你的钥匙…"}
-          className="w-64 rounded border border-border bg-background px-2 py-1 outline-none"
+          className="w-full max-w-sm rounded border border-border bg-background px-2 py-1 outline-none"
         />
         <label className="text-muted-foreground" htmlFor="model-provider">
           供应商
@@ -4800,7 +4914,7 @@ export function ModelKeyPanel({
               setBaseURL("");
             }
           }}
-          className="rounded border border-border bg-background px-2 py-1 outline-none"
+          className="w-full max-w-sm rounded border border-border bg-background px-2 py-1 outline-none"
         >
           <option value="deepseek">DeepSeek</option>
           <option value="openai">OpenAI</option>
@@ -4818,33 +4932,40 @@ export function ModelKeyPanel({
               value={baseURL}
               onChange={(e) => setBaseURL(e.target.value)}
               placeholder="https://example.com/v1"
-              className="w-56 rounded border border-border bg-background px-2 py-1 outline-none"
+              className="w-full max-w-sm rounded border border-border bg-background px-2 py-1 outline-none"
             />
           </>
         ) : null}
         <span className="text-muted-foreground">模型</span>
-        <input
-          data-testid="model-name"
-          value={model}
-          onChange={(e) => setModel(e.target.value)}
-          className="w-40 rounded border border-border bg-background px-2 py-1 outline-none"
-        />
-        <button
-          type="button"
-          onClick={() => void save()}
-          disabled={
-            state === "saving" ||
-            apiKey.trim().length < 8 ||
-            (provider === "custom" && !/^https?:\/\//i.test(baseURL.trim()))
-          }
-          className="rounded bg-primary px-2 py-1 text-primary-foreground disabled:opacity-40"
-        >
-          {state === "saving" ? "保存中…" : "保存"}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            aria-label="模型名称"
+            data-testid="model-name"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            className="w-48 max-w-full rounded border border-border bg-background px-2 py-1 outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => void save()}
+            disabled={
+              state === "saving" ||
+              apiKey.trim().length < 8 ||
+              (provider === "custom" && !/^https?:\/\//i.test(baseURL.trim()))
+            }
+            className="rounded bg-primary px-3 py-1 text-primary-foreground disabled:opacity-40"
+          >
+            {state === "saving" ? "保存中…" : "保存"}
+          </button>
+        </div>
       </div>
       <p
         data-testid="model-key-status"
-        className={ready ? "text-emerald-700" : "text-amber-800"}
+        className={
+          ready
+            ? "text-emerald-700 dark:text-emerald-400"
+            : "text-amber-800 dark:text-amber-300"
+        }
       >
         状态：
         {ready

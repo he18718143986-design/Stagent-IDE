@@ -111,6 +111,7 @@ export function useDaemonStream(
   const [logs, setLogs] = useState<StreamLogLine[]>([]);
   const [alerts, setAlerts] = useState<StreamAlert[]>([]);
   const [terminal, setTerminal] = useState<StreamTerminalLine[]>([]);
+  const alertSeqRef = useRef(0);
 
   // 回调放进 ref：避免父组件每次渲染都重建 WebSocket 连接
   const handlersRef = useRef(options);
@@ -154,10 +155,11 @@ export function useDaemonStream(
             (payload as { reason?: string; code?: string }).reason ??
             (payload as { code?: string }).code ??
             "E_OUT_OF_SCOPE";
+          const alertId = `${at}-gateway-${++alertSeqRef.current}`;
           setAlerts((prev) =>
             [
               {
-                id: `${at}-gateway-${prev.length}`,
+                id: alertId,
                 contractId: payload.contract_id ?? "unknown",
                 code: String(code),
                 message: payload.message || "写入被 Gateway 拦截",
@@ -172,10 +174,11 @@ export function useDaemonStream(
         case "SCOPE_ALERT": {
           const payload = asPayload<ScopeAlertPayload>(frame);
           if (!payload) return;
+          const alertId = `${at}-${payload.code}-${++alertSeqRef.current}`;
           setAlerts((prev) =>
             [
               {
-                id: `${at}-${payload.code}-${prev.length}`,
+                id: alertId,
                 contractId: payload.contract_id,
                 code: payload.code,
                 message: payload.message,

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { openEditor } from "@/lib/daemon-api";
 import type { DaemonConnection } from "@/lib/daemon-api";
 
@@ -19,6 +19,15 @@ export function EditorOpener({ conn, contractId }: EditorOpenerProps) {
     | { kind: "error"; message: string }
   >({ kind: "idle" });
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleOpen = async () => {
     setState({ kind: "busy" });
@@ -42,7 +51,10 @@ export function EditorOpener({ conn, contractId }: EditorOpenerProps) {
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1_500);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1_500);
     } catch {
       setCopied(false);
     }
@@ -60,11 +72,13 @@ export function EditorOpener({ conn, contractId }: EditorOpenerProps) {
       </button>
 
       {state.kind === "opened" && (
-        <p className="text-emerald-600">已调起：{state.command}</p>
+        <p className="text-emerald-600 dark:text-emerald-400">
+          已调起：{state.command}
+        </p>
       )}
 
       {state.kind === "fallback" && (
-        <div className="rounded border border-amber-500/50 bg-amber-500/10 p-2 text-amber-700">
+        <div className="rounded border border-amber-500/50 bg-amber-500/10 p-2 text-amber-800 dark:text-amber-300">
           <p>{state.message}</p>
           <div className="mt-1 flex items-center gap-2">
             <code className="max-w-[70%] truncate">{state.worktreePath}</code>

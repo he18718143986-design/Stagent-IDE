@@ -186,7 +186,13 @@ export function PlaytestAcceptBlock(props: PlaytestAcceptBlockProps) {
               门禁状态读取失败：{statusError}
             </span>
           ) : status ? (
-            <span className={status.ok ? "text-emerald-800" : "text-amber-900"}>
+            <span
+              className={
+                status.ok
+                  ? "text-emerald-800 dark:text-emerald-300"
+                  : "text-amber-900 dark:text-amber-300"
+              }
+            >
               门禁 {status.status}
               {status.code ? ` · ${status.code}` : ""}：{status.message}
             </span>
@@ -224,7 +230,7 @@ export function PlaytestAcceptBlock(props: PlaytestAcceptBlockProps) {
         {submitOk ? (
           <p
             data-testid="playtest-accept-success"
-            className="text-[11px] text-emerald-800"
+            className="text-[11px] text-emerald-800 dark:text-emerald-300"
           >
             认可证据已提交（经 submitPlaytestEvidence）
           </p>

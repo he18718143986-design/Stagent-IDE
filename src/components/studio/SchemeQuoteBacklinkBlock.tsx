@@ -162,7 +162,7 @@ export function SchemeQuoteBacklinkBlock(props: SchemeQuoteBacklinkBlockProps) {
                           {item.covered ? (
                             <p
                               data-testid={`scheme-quote-backlink-quote-${item.id}`}
-                              className="mt-0.5 text-emerald-900"
+                              className="mt-0.5 text-emerald-900 dark:text-emerald-300"
                             >
                               已覆盖
                               {caption ? ` · ${caption}` : ""}
@@ -170,7 +170,7 @@ export function SchemeQuoteBacklinkBlock(props: SchemeQuoteBacklinkBlockProps) {
                           ) : (
                             <p
                               data-testid={`scheme-quote-backlink-gap-${item.id}`}
-                              className="mt-0.5 text-amber-900"
+                              className="mt-0.5 text-amber-900 dark:text-amber-300"
                             >
                               未覆盖 · {skipReasonText(item.reason)}
                             </p>

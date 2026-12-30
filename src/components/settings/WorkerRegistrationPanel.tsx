@@ -27,9 +27,9 @@ const MODE_LABEL: Record<WorkerControlMode, string> = {
 
 function modeClass(mode: WorkerControlMode): string {
   if (mode === "UNCONTROLLED_EXTERNAL") {
-    return "rounded bg-yellow-100 px-1.5 text-yellow-800";
+    return "rounded bg-amber-500/15 px-1.5 text-amber-800 dark:text-amber-300";
   }
-  return "rounded bg-green-100 px-1.5 text-green-800";
+  return "rounded bg-emerald-500/15 px-1.5 text-emerald-700 dark:text-emerald-300";
 }
 
 export interface WorkerRegistrationPanelProps {
@@ -234,7 +234,7 @@ export function WorkerRegistrationPanel({
       {message ? (
         <p
           data-testid="worker-registration-message"
-          className="text-emerald-700"
+          className="text-emerald-700 dark:text-emerald-400"
         >
           {message}
         </p>
@@ -285,7 +285,7 @@ export function WorkerRegistrationPanel({
             {worker.demoted_reason ? (
               <p
                 data-testid={`worker-demoted-${worker.adapter_id}`}
-                className="mt-1 text-[11px] text-amber-700"
+                className="mt-1 text-[11px] text-amber-700 dark:text-amber-300"
               >
                 已降级：{worker.demoted_reason}
               </p>

@@ -59,9 +59,18 @@ const STATUS_META: Record<
   SpecAssetStatus,
   { label: string; className: string }
 > = {
-  READY: { label: "就绪", className: "bg-emerald-100 text-emerald-800" },
-  GENERATING: { label: "生成中", className: "bg-amber-100 text-amber-800" },
-  MISSING: { label: "未生成", className: "bg-stone-200 text-stone-600" },
+  READY: {
+    label: "就绪",
+    className: "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300",
+  },
+  GENERATING: {
+    label: "生成中",
+    className: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+  },
+  MISSING: {
+    label: "未生成",
+    className: "bg-muted text-muted-foreground",
+  },
 };
 
 export function FileTreeSpecsSection({

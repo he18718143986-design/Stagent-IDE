@@ -21,7 +21,7 @@ export function ClarificationChoiceCard(props: ClarificationChoiceCardProps) {
       data-round={roundIndex}
       className="rounded border border-violet-600/40 bg-violet-500/10 p-2 text-[11px] leading-relaxed"
     >
-      <div className="mb-1 flex flex-wrap items-center gap-2 text-[10px] font-semibold uppercase tracking-wide text-violet-900/80">
+      <div className="mb-1 flex flex-wrap items-center gap-2 text-[10px] font-semibold uppercase tracking-wide text-violet-900/80 dark:text-violet-200/90">
         <span>澄清 · 第 {roundIndex + 1} 轮</span>
         <span className="font-normal normal-case tracking-normal text-muted-foreground">
           点选即可，不必填技术细节
