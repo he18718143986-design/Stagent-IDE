@@ -72,9 +72,9 @@ jobs:
         run: |
           set -euo pipefail
           docker pull node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
-          docker pull ghcr.io/he18718143986-design/ide-verification@sha256:d677e96ebeabcf4d07aefbe143d59b611a693232ccb8a8cb05c4e68638708ead
+          docker pull ghcr.io/he18718143986-design/ide-verification@sha256:315103a6b84bc8268358bda1fb9a882a3093ec43411917c497045ee34fc56dff
           docker image inspect node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 --format '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}'
-          docker image inspect ghcr.io/he18718143986-design/ide-verification@sha256:d677e96ebeabcf4d07aefbe143d59b611a693232ccb8a8cb05c4e68638708ead --format '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}'
+          docker image inspect ghcr.io/he18718143986-design/ide-verification@sha256:315103a6b84bc8268358bda1fb9a882a3093ec43411917c497045ee34fc56dff --format '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}'
 
       - name: Run exactly five v3.5 integration tests
         env:

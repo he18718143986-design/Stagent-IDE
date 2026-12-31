@@ -47,7 +47,7 @@ const PROBE_ADAPTER_ID = "stagent.probe.sandbox.p1-81b";
 const WORKER_IMAGE =
   "node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070";
 const VERIFICATION_IMAGE =
-  "ghcr.io/he18718143986-design/ide-verification@sha256:d677e96ebeabcf4d07aefbe143d59b611a693232ccb8a8cb05c4e68638708ead";
+  "ghcr.io/he18718143986-design/ide-verification@sha256:315103a6b84bc8268358bda1fb9a882a3093ec43411917c497045ee34fc56dff";
 const IMPLEMENTATION_PATH = "fixtures/p181b-r3-subject.ts";
 const OBLIGATION_PATH = "tests/stagent/A-P181B-R3.test.ts";
 

@@ -73,7 +73,7 @@ jobs:
           set -euo pipefail
           NODE_IMAGE="node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070"
           OPENHANDS_IMAGE="ghcr.io/all-hands-ai/openhands@sha256:00968de77a7b36546413e1f3b5c6b4e2c387d19ade54de7926e10f5b3d265fa6"
-          VERIFICATION_IMAGE="ghcr.io/he18718143986-design/ide-verification@sha256:d677e96ebeabcf4d07aefbe143d59b611a693232ccb8a8cb05c4e68638708ead"
+          VERIFICATION_IMAGE="ghcr.io/he18718143986-design/ide-verification@sha256:315103a6b84bc8268358bda1fb9a882a3093ec43411917c497045ee34fc56dff"
           docker pull "$NODE_IMAGE"
           docker pull "$OPENHANDS_IMAGE"
           docker pull "$VERIFICATION_IMAGE"
@@ -84,7 +84,7 @@ jobs:
       - name: Run P1.81 Phase 2 real contract acceptance (gate enabled)
         env:
           P1_81_PHASE2_ACCEPTANCE: "1"
-          STAGENT_VERIFICATION_IMAGE: ghcr.io/he18718143986-design/ide-verification@sha256:d677e96ebeabcf4d07aefbe143d59b611a693232ccb8a8cb05c4e68638708ead
+          STAGENT_VERIFICATION_IMAGE: ghcr.io/he18718143986-design/ide-verification@sha256:315103a6b84bc8268358bda1fb9a882a3093ec43411917c497045ee34fc56dff
           LLM_MODEL: openai/gpt-4o
         run: npx vitest run tests/daemon/p1-81-phase2-acceptance.test.ts --reporter=verbose
 
