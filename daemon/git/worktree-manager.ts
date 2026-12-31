@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   generateTaskBranch,
   validateTaskBranchOperation,
@@ -11,6 +11,27 @@ import {
   recordAcknowledgedDirtyExclusions,
   type DirtyAckGuidance,
 } from "../baseline/dirty-guidance";
+
+/**
+ * Zero-Tool 只读守卫：取一次**已跟踪文件**的工作区状态指纹。
+ * 只看已跟踪文件（`--untracked-files=no`）：`.stagent/` 是未跟踪运行时状态；
+ * 真正要防的是"草案生成顺手改了业务代码"。非 git 目录 / git 不可用时返回 null。
+ */
+export function repoStatusFingerprint(repoRoot: string): string | null {
+  try {
+    return execFileSync(
+      "git",
+      ["status", "--porcelain", "--untracked-files=no"],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    );
+  } catch {
+    return null;
+  }
+}
 
 export class WorktreeError extends Error {
   constructor(message: string) {
