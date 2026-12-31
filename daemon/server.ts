@@ -192,13 +192,8 @@ import {
 import { SupervisorSessionManager } from "./supervisor/session-manager";
 import { SUPERVISOR_SESSION_SCHEMA_VERSION } from "./supervisor/types";
 
-import {
-  createIntentCompilerHost,
-  IntentCompilerHost,
-  type IntentCompilerModelClient,
-  type CompilerLoopStats,
-} from "./supervisor/intent-compiler/host";
-import { createOpenAiCompilerClient } from "./supervisor/intent-compiler/openai-compiler-client";
+import type { CompilerLoopStats } from "./supervisor/intent-compiler/host";
+import { IntentCompilerService } from "./supervisor/intent-compiler/service";
 
 import {
   recoverDaemonState,
@@ -581,14 +576,7 @@ export class StagentDaemon {
   /** TASK-C.14：打开即扫的渐进基线（进行中 Promise，防重复扫） */
   private baselineScanInFlight: Promise<BaselineArchive> | null = null;
   /** TASK-J.10：意图编译器宿主（用户消息 → 方案补丁 CAS） */
-  private intentCompilerHost: IntentCompilerHost | null = null;
-  private readonly intentCompilerModelClient: IntentCompilerModelClient | null;
-  /** TASK-J.45：缺省才用生产客户端；显式传入（含 null）不替换 */
-  private readonly intentCompilerUsesProductionClient: boolean;
-  private readonly intentCompilerSetTimeout:
-    ((fn: () => void, ms: number) => unknown) | undefined;
-  private readonly intentCompilerClearTimeout:
-    ((handle: unknown) => void) | undefined;
+  private readonly intentCompiler: IntentCompilerService;
   /**
    * TASK-P1.67：网关独立子进程接线（opt-in）。
    * 未配置时保持既有 Daemon 启停行为；配置后 start 拉起、stop 回收。
@@ -777,15 +765,16 @@ export class StagentDaemon {
       },
     });
     this.supervisorEnrich = options.supervisorEnrich;
-    const explicitCompilerClient = options.intentCompilerModelClient;
-    this.intentCompilerUsesProductionClient =
-      explicitCompilerClient === undefined;
-    this.intentCompilerModelClient =
-      explicitCompilerClient === undefined
-        ? createOpenAiCompilerClient()
-        : explicitCompilerClient;
-    this.intentCompilerSetTimeout = options.intentCompilerSetTimeout;
-    this.intentCompilerClearTimeout = options.intentCompilerClearTimeout;
+    this.intentCompiler = new IntentCompilerService({
+      repoRoot: this.repoRoot,
+      modelClient: options.intentCompilerModelClient,
+      ...(options.intentCompilerSetTimeout === undefined
+        ? {}
+        : { setTimeoutFn: options.intentCompilerSetTimeout }),
+      ...(options.intentCompilerClearTimeout === undefined
+        ? {}
+        : { clearTimeoutFn: options.intentCompilerClearTimeout }),
+    });
 
     // TASK-D.3：看门狗只做"判定 + 调用钩子"，真实动作仍由编排层执行。
     // 这样五类死锁的处置路径与既有控制面保持同一条事实源，不产生第二套状态机。
@@ -1174,10 +1163,7 @@ export class StagentDaemon {
     }
 
     await this.stopAllEvidenceWatchers();
-    if (this.intentCompilerHost) {
-      this.intentCompilerHost.dispose();
-      this.intentCompilerHost = null;
-    }
+    this.intentCompiler.dispose();
     await this.chat.shutdown();
 
     this.webSocketGateway.closeAll();
@@ -1288,69 +1274,6 @@ export class StagentDaemon {
   }
 
   /**
-   * TASK-J.10：懒创建意图编译宿主。
-   * 生产路径由 {@link handleSupervisorJourney} 在用户消息落盘后调用
-   * {@link IntentCompilerHost.commitUserTurn}。
-   */
-  private ensureIntentCompilerHost(): IntentCompilerHost {
-    if (this.intentCompilerHost) return this.intentCompilerHost;
-    this.intentCompilerHost = createIntentCompilerHost({
-      repoRoot: this.repoRoot,
-      modelClient: this.intentCompilerModelClient,
-      // 生产路径显式看钥匙。测试桩固定为有钥匙，避免被进程钥匙挡掉；
-      // 显式 null 客户端仍因 modelClient === null 走离线。
-      hasModelKey: this.intentCompilerUsesProductionClient
-        ? () => getRuntimeKey() != null
-        : () => true,
-      ...(this.intentCompilerSetTimeout === undefined
-        ? {}
-        : { setTimeoutFn: this.intentCompilerSetTimeout }),
-      ...(this.intentCompilerClearTimeout === undefined
-        ? {}
-        : { clearTimeoutFn: this.intentCompilerClearTimeout }),
-      onLog: (entry) => {
-        try {
-          appendDaemonLog(this.repoRoot, {
-            kind: "intent_compiler",
-            detail: entry,
-          });
-        } catch {
-          /* 日志失败不影响编译 */
-        }
-      },
-    });
-    return this.intentCompilerHost;
-  }
-
-  /**
-   * TASK-P1.33：journey 命中已登记 turn 时的协同重试。
-   * 只在宿主已存在时尝试（重启后失败态不保留，不为此新建宿主）；任何异常吞掉不挡旅程。
-   */
-  private retryIntentCompileForJourneyTurn(turnId: string): void {
-    const host = this.intentCompilerHost;
-    if (!host) return;
-    try {
-      const result = host.retryPending({ turnId });
-      if (result.accepted) {
-        try {
-          appendDaemonLog(this.repoRoot, {
-            kind: "intent_compiler",
-            detail: {
-              kind: "compiler_retry_from_journey",
-              turn_id: turnId,
-              reason: result.reason,
-            },
-          });
-        } catch {
-          /* 日志失败不影响旅程 */
-        }
-      }
-    } catch {
-      /* 编译宿主异常不挡主路径 */
-    }
-  }
-
-  /**
    * TASK-P1.33：`GET /api/supervisor/intent/status` —— 只读编译状态。
    * 不写盘、无副作用；宿主未创建时返回空闲态（不为此新建宿主）。
    */
@@ -1362,7 +1285,7 @@ export class StagentDaemon {
       this.sendJson(res, 405, { error: "Method not allowed" });
       return;
     }
-    const host = this.intentCompilerHost;
+    const host = this.intentCompiler.getHost();
     if (!host) {
       this.sendJson(res, 200, {
         host_ready: false,
@@ -1391,7 +1314,7 @@ export class StagentDaemon {
       this.sendJson(res, 405, { error: "Method not allowed" });
       return;
     }
-    const host = this.intentCompilerHost;
+    const host = this.intentCompiler.getHost();
     if (!host) {
       this.sendJson(res, 200, { accepted: false, reason: "no_pending" });
       return;
@@ -1424,13 +1347,12 @@ export class StagentDaemon {
 
   /** @internal 测试：冲洗防抖并等待编译循环空闲 */
   async flushIntentCompilerForTest(): Promise<void> {
-    if (!this.intentCompilerHost) return;
-    await this.intentCompilerHost.flushForTest();
+    await this.intentCompiler.flushForTest();
   }
 
   /** @internal 测试：读取编译循环统计 */
   getIntentCompilerStatsForTest(): CompilerLoopStats | null {
-    return this.intentCompilerHost?.getStats() ?? null;
+    return this.intentCompiler.getStats();
   }
 
   getClientCount(): number {
@@ -4907,7 +4829,7 @@ export class StagentDaemon {
       return;
     }
     try {
-      const { turn_id, seq } = this.ensureIntentCompilerHost().commitUserTurn({
+      const { turn_id, seq } = this.intentCompiler.ensureHost().commitUserTurn({
         text,
       });
       const expected = computeTurnTextSha256(text);
@@ -5152,7 +5074,7 @@ export class StagentDaemon {
         // P-201：已经由 /api/supervisor/turns 登记过的这句不再重复登记。
         if (!registeredTurn) {
           try {
-            const host = this.ensureIntentCompilerHost();
+            const host = this.intentCompiler.ensureHost();
             host.commitUserTurn({ text: message });
           } catch {
             /* 编译宿主异常不挡主路径 */
@@ -5160,7 +5082,7 @@ export class StagentDaemon {
         } else {
           // TASK-P1.33：已登记的这句若仍在未消费批次且上次编译失败，就地重试同一批。
           // 不重复登记、不改旅程响应与分流；失败不挡主路径（ADR-0014）。
-          this.retryIntentCompileForJourneyTurn(rawTurnId);
+          this.intentCompiler.retryForJourneyTurn(rawTurnId);
         }
         appendJourneyTurn(this.repoRoot, {
           role: "assistant",
@@ -5173,11 +5095,7 @@ export class StagentDaemon {
           ...(result.code === undefined ? {} : { code: result.code }),
           ...(requestId === undefined ? {} : { requestId }),
         });
-        try {
-          this.intentCompilerHost?.recordAssistantTurn(result.plain_summary);
-        } catch {
-          /* ignore */
-        }
+        this.intentCompiler.recordAssistantTurn(result.plain_summary);
         if (
           sessionId !== undefined &&
           /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/.test(sessionId)
