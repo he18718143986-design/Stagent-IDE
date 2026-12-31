@@ -11,13 +11,16 @@ describe("I-19 (AUD-SEC-01 / AUD-SEC-02 / CORS / I-01 HTTP boundary)", () => {
   let daemon: StagentDaemon;
   let baseUrl: string;
   let token: string;
+  // 每个用例用独立端口段：Windows 上 fetch(undici) 会复用上一个用例已关闭 daemon 的
+  // keep-alive 连接（同 host:port），导致下一个用例 ECONNRESET。换端口即换连接池。
+  let bootIndex = 0;
 
   beforeEach(async () => {
     repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), "stagent-i19-sec-"));
     daemon = createDaemon({
       repoRoot,
-      startPort: 38200,
-      endPort: 38299,
+      startPort: 38200 + (bootIndex % 10) * 10,
+      endPort: 38209 + (bootIndex++ % 10) * 10,
       host: "127.0.0.1",
       version: "0.1.0-test",
       enableCrashRecovery: false,

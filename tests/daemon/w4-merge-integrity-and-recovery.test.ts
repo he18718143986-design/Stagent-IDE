@@ -336,7 +336,9 @@ describe("W4 merge integrity, two-phase nonce, recovery, and strict blocked prev
     const privPath = path.join(keyDir, "evidence-ed25519.pem");
     const pubPath = path.join(keyDir, "evidence-ed25519.pub.pem");
     const lockPath = path.join(keyDir, ".evidence-ed25519.init.lock");
-    const tsxBin = path.resolve("node_modules/.bin/tsx");
+    // Windows 上 node_modules/.bin/tsx 是 .cmd 垫片，execFile 直接 spawn 会 ENOENT；
+    // 改为用当前 node 运行 tsx 的 CLI 入口，三平台一致。
+    const tsxCli = path.resolve("node_modules/tsx/dist/cli.mjs");
     const script =
       "import { ensureDefaultKeyPair } from './daemon/pipeline/evidence-signer.ts';" +
       "const pair = ensureDefaultKeyPair();" +
@@ -350,7 +352,10 @@ describe("W4 merge integrity, two-phase nonce, recovery, and strict blocked prev
     try {
       const results = await Promise.all(
         Array.from({ length: 4 }, () =>
-          execFileAsync(tsxBin, ["-e", script], { cwd: process.cwd(), env }),
+          execFileAsync(process.execPath, [tsxCli, "-e", script], {
+            cwd: process.cwd(),
+            env,
+          }),
         ),
       );
       const diskPub = fs.readFileSync(pubPath, "utf8").trim();
