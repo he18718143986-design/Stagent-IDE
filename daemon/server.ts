@@ -171,6 +171,11 @@ import {
   isLocalHostAuthority,
 } from "./core/session-token";
 import { PreviewService } from "./supervisor/preview/daemon-preview-service";
+import { handleDesignRoutes } from "./http/design-routes";
+import { handleReleaseRoutes } from "./http/release-routes";
+import { handleWorkerRoutes } from "./http/worker-routes";
+import { handleNonceProbeRoute } from "./http/nonce-routes";
+import { WorkerRegistrationRuntime } from "./worker/worker-registration-runtime";
 import { ModelGatewayChildService } from "./worker/cli-host/model-gateway-child-service";
 import {
   isRecentProjectPath,
@@ -532,7 +537,7 @@ export class StagentDaemon {
    */
   private readonly workerRegistry: AdapterRegistry;
   /** TASK-W.7：自助注册服务（懒建，避免无关启动路径触碰磁盘） */
-  private workerRegistration: WorkerRegistrationService | null = null;
+  readonly workers: WorkerRegistrationRuntime;
   /** TASK-C.7：Task Graph 权威引擎（Daemon 独占，唯一写手） */
   private readonly graphEngine: TaskGraphEngine;
   /** TASK-S.5：需求规范快照（懒加载，避免无关启动路径创建 specs 目录） */
@@ -634,6 +639,10 @@ export class StagentDaemon {
         : createDefaultWorkerRegistry({
             modelGateway: workerModelGatewayConfig,
           }));
+    this.workers = new WorkerRegistrationRuntime({
+      repoRoot: this.repoRoot,
+      registry: this.workerRegistry,
+    });
 
     let containerHost: ContainerHostPort | undefined;
     let verificationContainerHost: ContainerHostPort | undefined;
@@ -1379,7 +1388,7 @@ export class StagentDaemon {
     });
   }
 
-  private getReleaseManager(): ReleaseManager {
+  getReleaseManager(): ReleaseManager {
     if (!this.releaseManager) {
       this.releaseManager = new ReleaseManager({
         repoRoot: this.repoRoot,
@@ -1387,409 +1396,6 @@ export class StagentDaemon {
       });
     }
     return this.releaseManager;
-  }
-
-  /**
-   * TASK-J.19：DN-2 依赖意外卡 HTTP。
-   * - GET  /api/design/:contractId/dependency-surprise
-   * - POST /api/design/:contractId/dependency-allow  → resolveDesignDependencyAllow
-   * - POST /api/design/:contractId/dependency-deny   → abort（不插依赖桩）
-   * 不路由到 resume；不改派工面。
-   */
-  private async handleDesign(
-    req: http.IncomingMessage,
-    res: http.ServerResponse,
-    method: string,
-    pathname: string,
-  ): Promise<void> {
-    const match = pathname.match(
-      /^\/api\/design\/([^/]+)\/(dependency-surprise|dependency-allow|dependency-deny)$/,
-    );
-    if (!match) {
-      this.sendJson(res, 404, { error: "Not Found", path: pathname });
-      return;
-    }
-    const contractId = decodeURIComponent(match[1]!);
-    const action = match[2]!;
-    const store = this.orchestrator.getStore();
-    const contract = store.get(contractId);
-    if (!contract) {
-      this.sendJson(res, 404, {
-        error: "Contract not found",
-        contract_id: contractId,
-      });
-      return;
-    }
-
-    if (method === "GET" && action === "dependency-surprise") {
-      const surprise = readDesignDependencySurprise(this.repoRoot, contractId);
-      if (!surprise) {
-        this.sendJson(res, 404, {
-          error: "No DESIGN_NEEDS_DEPENDENCY surprise",
-          code: "E_DESIGN_SURPRISE_MISSING",
-          contract_id: contractId,
-        });
-        return;
-      }
-      this.sendJson(res, 200, {
-        ok: true,
-        surprise,
-        lifecycle_state: contract.lifecycle_state,
-      });
-      return;
-    }
-
-    if (method === "POST" && action === "dependency-deny") {
-      if (contract.lifecycle_state !== "PENDING_RESUME") {
-        this.sendJson(res, 409, {
-          error: `expected PENDING_RESUME, got ${contract.lifecycle_state}`,
-          code: "E_INVALID_STATE_TRANSITION",
-        });
-        return;
-      }
-      const suspensionPath = path.join(
-        this.repoRoot,
-        ".stagent",
-        "records",
-        contractId,
-        "suspension.json",
-      );
-      let suspensionReason: string | null = null;
-      try {
-        if (fs.existsSync(suspensionPath)) {
-          const raw = JSON.parse(fs.readFileSync(suspensionPath, "utf8")) as {
-            reason?: string;
-          };
-          suspensionReason = raw.reason ?? null;
-        }
-      } catch {
-        suspensionReason = null;
-      }
-      if (suspensionReason !== "DESIGN_NEEDS_DEPENDENCY") {
-        this.sendJson(res, 409, {
-          error: "suspension is not DESIGN_NEEDS_DEPENDENCY",
-          code: "E_DESIGN_SURPRISE_MISMATCH",
-          suspension_reason: suspensionReason,
-        });
-        return;
-      }
-      try {
-        const body = (await this.readJsonBody(req)) as {
-          reviewer?: string;
-          reason?: string;
-        };
-        const aborted = await this.orchestrator.abort(contractId, {
-          reviewer: body.reviewer ?? "local-user",
-          reason:
-            body.reason ??
-            "DN-2: user denied new dependency; aborting without dependency stub",
-        });
-        clearDesignDependencySurprise(this.repoRoot, contractId);
-        this.emitContractUpdate(aborted);
-        this.sendJson(res, 200, {
-          ok: true,
-          choice: "deny",
-          contract: aborted,
-        });
-      } catch (err) {
-        this.sendActionError(res, err);
-      }
-      return;
-    }
-
-    if (method === "POST" && action === "dependency-allow") {
-      if (contract.lifecycle_state !== "PENDING_RESUME") {
-        this.sendJson(res, 409, {
-          error: `expected PENDING_RESUME, got ${contract.lifecycle_state}`,
-          code: "E_INVALID_STATE_TRANSITION",
-        });
-        return;
-      }
-      const suspensionPath = path.join(
-        this.repoRoot,
-        ".stagent",
-        "records",
-        contractId,
-        "suspension.json",
-      );
-      let suspensionReason: string | null = null;
-      try {
-        if (fs.existsSync(suspensionPath)) {
-          const raw = JSON.parse(fs.readFileSync(suspensionPath, "utf8")) as {
-            reason?: string;
-          };
-          suspensionReason = raw.reason ?? null;
-        }
-      } catch {
-        suspensionReason = null;
-      }
-      if (suspensionReason !== "DESIGN_NEEDS_DEPENDENCY") {
-        this.sendJson(res, 409, {
-          error: "suspension is not DESIGN_NEEDS_DEPENDENCY",
-          code: "E_DESIGN_SURPRISE_MISMATCH",
-          suspension_reason: suspensionReason,
-        });
-        return;
-      }
-
-      const body = (await this.readJsonBody(req)) as {
-        dependencies?: Array<{ name: string; version: string; why: string }>;
-        original_stub_id?: string;
-        reason?: string;
-      };
-      const surprise = readDesignDependencySurprise(this.repoRoot, contractId);
-      const dependencies =
-        Array.isArray(body.dependencies) && body.dependencies.length > 0
-          ? body.dependencies
-          : (surprise?.dependencies ?? []);
-      if (dependencies.length === 0) {
-        this.sendJson(res, 400, {
-          error: "dependencies required",
-          code: "E_NO_DEPENDENCY",
-        });
-        return;
-      }
-
-      const plan = readPlan(this.repoRoot);
-      if (!plan) {
-        this.sendJson(res, 404, {
-          error: "project plan not found",
-          code: "E_PLAN_INVALID",
-        });
-        return;
-      }
-
-      let originalStubId =
-        (typeof body.original_stub_id === "string" && body.original_stub_id) ||
-        surprise?.original_stub_id ||
-        stubIdFromContract(contract);
-      if (!originalStubId) {
-        const byContract = plan.contracts.find(
-          (c) => c.contract_id === contractId,
-        );
-        originalStubId = byContract?.stub_id ?? null;
-      }
-      if (!originalStubId) {
-        this.sendJson(res, 400, {
-          error: "original_stub_id required",
-          code: "E_STUB_NOT_FOUND",
-        });
-        return;
-      }
-
-      const ledger = readSchemeLedger(this.repoRoot);
-      const scheme = ledger?.state.draft
-        ? {
-            scheme_id: ledger.state.draft.scheme_id,
-            scheme_revision: ledger.state.draft.scheme_revision,
-            size_hint: ledger.state.draft.size_hint,
-            goals: ledger.state.draft.goals,
-            out_of_scope: ledger.state.draft.out_of_scope,
-            modules: ledger.state.draft.modules,
-            entities: ledger.state.draft.entities,
-            acceptance: ledger.state.draft.acceptance,
-          }
-        : synthesizeSchemeFromPlan(plan);
-
-      const existingDirs: string[] = [];
-      for (const d of ["src", "tests", "docs", "daemon"]) {
-        if (fs.existsSync(path.join(this.repoRoot, d))) existingDirs.push(d);
-      }
-      let hasTestScript = false;
-      try {
-        const pkgPath = path.join(this.repoRoot, "package.json");
-        if (fs.existsSync(pkgPath)) {
-          const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
-            scripts?: Record<string, string>;
-          };
-          hasTestScript = typeof pkg.scripts?.["test"] === "string";
-        }
-      } catch {
-        hasTestScript = false;
-      }
-      const repoFacts: RepoFacts = {
-        has_test_script: hasTestScript,
-        has_modules_yaml: fs.existsSync(
-          path.join(this.repoRoot, "docs", "system", "modules.yaml"),
-        ),
-        existing_dirs: existingDirs,
-      };
-
-      try {
-        const resolved = await this.orchestrator.resolveDesignDependencyAllow(
-          contractId,
-          {
-            plan,
-            scheme,
-            repoFacts,
-            originalStubId,
-            dependencies,
-            ...(body.reason ? { reason: body.reason } : {}),
-          },
-        );
-        clearDesignDependencySurprise(this.repoRoot, contractId);
-        this.emitContractUpdate(resolved.aborted);
-        // L.9：ABORTED → 桩 aborted；必要时触发重新分解（与 abort 路由对齐）
-        let redecompose_requested = false;
-        const abortedStubId =
-          stubIdFromContract(resolved.aborted) ?? originalStubId;
-        if (abortedStubId) {
-          const sync = applyContractStubTerminal(
-            this.repoRoot,
-            abortedStubId,
-            "aborted",
-            resolved.aborted.contract_id,
-          );
-          if (sync?.redecompose && sync.plan) {
-            const req = triggerRedecomposeIfNeeded(
-              this.repoRoot,
-              sync.plan,
-              abortedStubId,
-              resolved.aborted.contract_id,
-            );
-            redecompose_requested = Boolean(req);
-          }
-        }
-        this.sendJson(res, 200, {
-          ok: true,
-          choice: "allow",
-          contract: resolved.aborted,
-          dependency_stub_id: resolved.dependencyStubId,
-          plan: resolved.plan,
-          contract_bytes_unchanged:
-            resolved.contractBytesBeforeAllow ===
-            resolved.contractBytesAfterAllow,
-          redecompose_requested,
-        });
-      } catch (err) {
-        this.sendActionError(res, err);
-      }
-      return;
-    }
-
-    this.sendJson(res, 405, { error: "Method Not Allowed" });
-  }
-
-  /**
-   * TASK-L.15：发布 API
-   * TASK-L.16：线上问题回流
-   * POST /api/releases — 草稿
-   * POST /api/releases/:id/run — 执行
-   * POST /api/releases/:id/rollback — 手动回滚（新建发布）
-   * POST /api/releases/:id/ask-ai — 「让 AI 看看」插 system 修复桩
-   * GET  /api/releases — 列表 + 目标
-   * GET  /api/releases/targets — 仅目标
-   * GET  /api/releases/incidents — 未插桩的线上事故
-   */
-  private async handleReleases(
-    req: http.IncomingMessage,
-    res: http.ServerResponse,
-    method: string,
-    pathname: string,
-  ): Promise<void> {
-    const mgr = this.getReleaseManager();
-    try {
-      if (method === "GET" && pathname === "/api/releases/targets") {
-        this.sendJson(res, 200, { targets: loadReleaseTargets(this.repoRoot) });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/releases") {
-        this.sendJson(res, 200, {
-          releases: mgr.list(),
-          targets: loadReleaseTargets(this.repoRoot),
-        });
-        return;
-      }
-      // TASK-L.16：须在 /:id 之前匹配
-      if (method === "GET" && pathname === "/api/releases/incidents") {
-        this.sendJson(res, 200, {
-          releases: mgr.listOpenIncidents(),
-        });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/releases") {
-        const body = (await this.readJsonBody(req)) as {
-          target_id?: string;
-          commit_sha?: string;
-        };
-        if (!body.target_id || !body.commit_sha) {
-          this.sendJson(res, 400, {
-            error: "target_id and commit_sha are required",
-            code: "E_RELEASE_BAD_REQUEST",
-          });
-          return;
-        }
-        const draft = await mgr.createDraft({
-          target_id: body.target_id,
-          commit_sha: body.commit_sha,
-        });
-        this.sendJson(res, 200, { release: draft });
-        return;
-      }
-
-      const runMatch = pathname.match(/^\/api\/releases\/([^/]+)\/run$/);
-      if (method === "POST" && runMatch) {
-        const id = decodeURIComponent(runMatch[1]!);
-        const release = await mgr.run(id);
-        this.sendJson(res, 200, { release });
-        return;
-      }
-      const rbMatch = pathname.match(/^\/api\/releases\/([^/]+)\/rollback$/);
-      if (method === "POST" && rbMatch) {
-        const id = decodeURIComponent(rbMatch[1]!);
-        const release = await mgr.rollback(id);
-        this.sendJson(res, 200, { release });
-        return;
-      }
-      // TASK-L.16：「让 AI 看看」——服务端 applyPlanPatch(add_stub)；HTTP /plan/patch 禁 add_stub
-      const askMatch = pathname.match(/^\/api\/releases\/([^/]+)\/ask-ai$/);
-      if (method === "POST" && askMatch) {
-        const id = decodeURIComponent(askMatch[1]!);
-        const result = await mgr.askAiForIncident(id);
-        this.sendJson(res, 200, {
-          release: result.release,
-          plan: result.plan,
-          stub_id: result.stub_id,
-        });
-        return;
-      }
-      const getMatch = pathname.match(/^\/api\/releases\/([^/]+)$/);
-      if (method === "GET" && getMatch) {
-        const id = decodeURIComponent(getMatch[1]!);
-        const release = mgr.get(id);
-        if (!release) {
-          this.sendJson(res, 404, {
-            error: "Not Found",
-            code: "E_RELEASE_NOT_FOUND",
-          });
-          return;
-        }
-        this.sendJson(res, 200, { release });
-        return;
-      }
-      if (method === "DELETE" && getMatch) {
-        const id = decodeURIComponent(getMatch[1]!);
-        mgr.cancelDraft(id);
-        this.sendJson(res, 200, { ok: true });
-        return;
-      }
-
-      this.sendJson(res, 404, { error: "Not Found", path: pathname });
-    } catch (err) {
-      if (err instanceof ReleaseInvariantError) {
-        const status =
-          err.code === "E_RELEASE_NOT_FOUND"
-            ? 404
-            : err.code === "E_RELEASE_MISSING_SECRETS" ||
-                err.code === "E_RELEASE_INV2" ||
-                err.code === "E_RELEASE_INV3"
-              ? 409
-              : 400;
-        this.sendJson(res, status, { error: err.message, code: err.code });
-        return;
-      }
-      this.sendJson(res, 500, { error: (err as Error).message });
-    }
   }
 
   private isAuthorized(req: http.IncomingMessage): boolean {
@@ -1826,132 +1432,6 @@ export class StagentDaemon {
 
   readJsonBody(req: http.IncomingMessage): Promise<unknown> {
     return readJsonRequestBody(req);
-  }
-
-  /** TASK-W.7：懒建自助注册服务（首次访问 `/api/workers*` 时才触碰 `.stagent/`） */
-  private workerRegistrationService(): WorkerRegistrationService {
-    if (this.workerRegistration === null) {
-      this.workerRegistration = new WorkerRegistrationService({
-        repoRoot: this.repoRoot,
-        registry: this.workerRegistry,
-      });
-    }
-    return this.workerRegistration;
-  }
-
-  /** TASK-W.7：Worker 自助注册 / 探测的 HTTP 入口 */
-  private async handleWorkers(
-    req: http.IncomingMessage,
-    res: http.ServerResponse,
-    method: string,
-    pathname: string,
-  ): Promise<void> {
-    const match = /^\/api\/workers(?:\/([^/]+))?(?:\/(verify))?$/.exec(
-      pathname,
-    );
-    if (match === null) {
-      this.sendJson(res, 404, { error: "Not Found" });
-      return;
-    }
-    const rawId = match[1];
-    const adapterId = rawId === undefined ? null : decodeURIComponent(rawId);
-    const isVerify = match[2] === "verify";
-
-    try {
-      const service = this.workerRegistrationService();
-
-      if (method === "GET" && adapterId === null) {
-        this.sendJson(res, 200, { workers: service.list() });
-        return;
-      }
-      if (method === "GET" && adapterId !== null && !isVerify) {
-        this.sendJson(res, 200, service.get(adapterId));
-        return;
-      }
-      if (method === "POST" && adapterId === null) {
-        const body = await this.readJsonBody(req);
-        this.sendJson(res, 201, service.register(body));
-        return;
-      }
-      if (method === "POST" && adapterId !== null && isVerify) {
-        const body = (await this.readJsonBody(req)) as {
-          target_mode?: unknown;
-        };
-        const target = body.target_mode ?? "SANDBOX_ENFORCED";
-        if (target !== "SANDBOX_ENFORCED" && target !== "GATEWAY_ENFORCED") {
-          this.sendJson(res, 400, {
-            error: `target_mode 只能是 SANDBOX_ENFORCED / GATEWAY_ENFORCED（收到 ${String(target)}）`,
-            code: "E_PROBE_TARGET_INVALID",
-          });
-          return;
-        }
-        const outcome = await service.verify(adapterId, {
-          target_mode: target,
-        });
-        this.sendJson(res, 200, outcome);
-        return;
-      }
-      this.sendJson(res, 405, { error: "Method Not Allowed" });
-    } catch (err) {
-      if (err instanceof WorkerRegistrationError) {
-        this.sendJson(res, workerRegistrationHttpStatus(err.code), {
-          error: err.message,
-          code: err.code,
-          message: err.message,
-        });
-        return;
-      }
-      this.sendJson(res, 500, {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
-  /**
-   * TASK-P1.18：Nonce HTTP 验收 / 运维探口。
-   * 鉴权已在路由入口用 isAuthorized 完成；此处只做方法限制与薄封装分发。
-   * 签发条件仍按合同权威 control_mode 判断，不改编排器，不伪造 Nonce。
-   */
-  private async handleNonceProbe(
-    req: http.IncomingMessage,
-    res: http.ServerResponse,
-    method: string,
-    pathname: string,
-  ): Promise<void> {
-    if (method !== "POST") {
-      this.sendJson(res, 405, {
-        error: "Method Not Allowed",
-        path: pathname,
-      });
-      return;
-    }
-    let body: unknown;
-    try {
-      body = await this.readJsonBody(req);
-    } catch (err) {
-      this.sendJson(res, 400, {
-        error: (err as Error).message,
-        code: "E_NONCE_PROBE_PARAM_INVALID",
-      });
-      return;
-    }
-    const result = dispatchNonceProbe({
-      pathname,
-      body,
-      store: getDefaultWitnessNonceStore({ repoRoot: this.repoRoot }),
-      lookupContract: (contractId) => {
-        const contract = this.orchestrator.getStore().get(contractId);
-        if (!contract) {
-          return { found: false };
-        }
-        return {
-          found: true,
-          control_mode: contract.worker_spec.control_mode,
-          contract_revision: contract.contract_revision,
-        };
-      },
-    });
-    this.sendJson(res, result.status, result.body);
   }
 
   sendJson(res: http.ServerResponse, status: number, body: unknown): void {
@@ -5046,7 +4526,7 @@ export class StagentDaemon {
         this.sendJson(res, 401, { error: "Unauthorized" });
         return;
       }
-      await this.handleWorkers(req, res, method, pathname);
+      await handleWorkerRoutes(this, req, res, method, pathname);
       return;
     }
 
@@ -5721,7 +5201,7 @@ export class StagentDaemon {
         this.sendJson(res, 401, { error: "Unauthorized" });
         return;
       }
-      await this.handleDesign(req, res, method, pathname);
+      await handleDesignRoutes(this, req, res, method, pathname);
       return;
     }
 
@@ -5732,7 +5212,7 @@ export class StagentDaemon {
         this.sendJson(res, 401, { error: "Unauthorized" });
         return;
       }
-      await this.handleNonceProbe(req, res, method, pathname);
+      await handleNonceProbeRoute(this, req, res, method, pathname);
       return;
     }
 
@@ -5755,7 +5235,7 @@ export class StagentDaemon {
         this.sendJson(res, 401, { error: "Unauthorized" });
         return;
       }
-      await this.handleReleases(req, res, method, pathname);
+      await handleReleaseRoutes(this, req, res, method, pathname);
       return;
     }
 
