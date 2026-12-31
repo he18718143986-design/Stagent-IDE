@@ -178,6 +178,16 @@ import { handleNonceProbeRoute } from "./http/nonce-routes";
 import { handleRepoRoutes } from "./http/repo-routes";
 import { handleProjectRoutes } from "./http/project-routes";
 import { handleWorktreeFilesRoute } from "./http/worktree-files-routes";
+import { handlePlaytestRoutes } from "./http/playtest-routes";
+import { handleVaultRoutes } from "./http/vault-routes";
+import { handlePreviewRoutes } from "./http/preview-routes";
+import {
+  handleDesktopCreateEmptyProjectRoute,
+  handleDesktopPickFolderRoute,
+  handleRecentProjectsRoute,
+  handleSessionRelaunchRoute,
+} from "./http/desktop-routes";
+import { VaultRuntime } from "./vault/vault-runtime";
 import { resolveSafeWorktreePath } from "./http/file-context";
 import { handleProtectionRoutes } from "./http/protection-routes";
 import { handleChatRoutes } from "./http/chat-routes";
@@ -192,7 +202,10 @@ import {
   buildWorkspaceLaunchUrl,
   ensureWorkspaceSession,
 } from "./core/open-workspace";
-import { pickFolderMacOS } from "./desktop/macos-folder-picker";
+import {
+  pickFolderMacOS,
+  type PickFolderResult,
+} from "./desktop/macos-folder-picker";
 import { createEmptyProject } from "./desktop/create-empty-project";
 import {
   appendClientTrace,
@@ -504,7 +517,7 @@ function schemeItemPreviewLabel(
 export class StagentDaemon {
   readonly repoRoot: string;
   /** TASK-L.14：进程级保险库（启动时 hydrate） */
-  private vault: Vault | null = null;
+  readonly vaultRuntime: VaultRuntime;
   private releaseManager: ReleaseManager | null = null;
   readonly host: string;
   readonly version: string;
@@ -567,7 +580,7 @@ export class StagentDaemon {
    */
   readonly targetAdvancedContracts: Set<string> = new Set();
   /** TASK-S.6b / L.5 / C.11b：真机预览与隔离 Demo 预览 */
-  private readonly previews: PreviewService;
+  readonly previews: PreviewService;
   private stopSweepFn: (() => void) | null = null;
   /** TASK-C.14：打开即扫的渐进基线 */
   private readonly baseline: BaselineService;
@@ -581,6 +594,7 @@ export class StagentDaemon {
 
   constructor(options: DaemonServerOptions) {
     this.repoRoot = path.resolve(options.repoRoot);
+    this.vaultRuntime = new VaultRuntime(this.repoRoot);
     this.modelGatewayChild = new ModelGatewayChildService(
       this.repoRoot,
       options.modelGatewayChild ?? null,
@@ -942,24 +956,8 @@ export class StagentDaemon {
     this.sessionToken = createSessionToken(this.repoRoot);
     this.mcpToken = randomBytes(32).toString("hex");
 
-    // TASK-L.14：启动时挂载凭据保险库（钥匙串优先，否则加密文件；测可设 STAGENT_VAULT_BACKEND）
-    try {
-      this.vault = await createVault({ repoRoot: this.repoRoot });
-      setActiveVault(this.vault);
-    } catch (err) {
-      // 保险库失败不挡 Daemon 启动；HTTP 写接口会报错
-      this.vault = null;
-      setActiveVault(null);
-      try {
-        appendDaemonLog(this.repoRoot, {
-          level: "warn",
-          kind: "vault_init_failed",
-          detail: { message: (err as Error).message },
-        });
-      } catch {
-        /* ignore */
-      }
-    }
+    // TASK-L.14：启动时挂载凭据保险库
+    await this.vaultRuntime.initializeForStart();
 
     this.webSocketGateway.createServer();
 
@@ -1076,8 +1074,7 @@ export class StagentDaemon {
    */
   async stop(): Promise<void> {
     // TASK-L.14：卸下进程级保险库
-    this.vault = null;
-    setActiveVault(null);
+    this.vaultRuntime.clear();
     if (!this.running || this.stopping) {
       return;
     }
@@ -1394,11 +1391,16 @@ export class StagentDaemon {
     });
   }
 
+  /** legacy child_process 边界（spawn-whitelist 仅放行 daemon/server.ts）：系统选夹。 */
+  pickFolder(): PickFolderResult {
+    return pickFolderMacOS({ execFileSync });
+  }
+
   getReleaseManager(): ReleaseManager {
     if (!this.releaseManager) {
       this.releaseManager = new ReleaseManager({
         repoRoot: this.repoRoot,
-        vault: this.vault ?? getActiveVault(),
+        vault: this.vaultRuntime.get(),
       });
     }
     return this.releaseManager;
@@ -2770,380 +2772,6 @@ export class StagentDaemon {
   }
 
   /**
-   * TASK-S.6b：真机预览启动 / 停止 / 查询。
-   * POST /api/preview/real/start|stop ；GET /api/preview/real/status?contract_id=
-   */
-  private async handleRealPlaytest(
-    req: http.IncomingMessage,
-    res: http.ServerResponse,
-    method: string,
-    pathname: string,
-    parsedUrl: URL,
-  ): Promise<void> {
-    try {
-      if (pathname === "/api/preview/real/status") {
-        if (method !== "GET") {
-          this.sendJson(res, 405, { error: "Method not allowed" });
-          return;
-        }
-        const contractId = (
-          parsedUrl.searchParams.get("contract_id") ?? ""
-        ).trim();
-        if (!contractId) {
-          this.sendJson(res, 400, {
-            error: "contract_id_required",
-            message: "需要 contract_id",
-          });
-          return;
-        }
-        const handle = this.previews.getRealPreviewHandle(contractId);
-        this.sendJson(res, 200, {
-          contract_id: contractId,
-          url: handle?.url ?? null,
-          port: handle?.port ?? null,
-          status: handle ? "RUNNING" : "STOPPED",
-          owned: handle?.owned ?? false,
-          updated_at: new Date().toISOString(),
-        });
-        return;
-      }
-
-      if (method !== "POST") {
-        this.sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
-
-      let body: {
-        contract_id?: unknown;
-        attach_url?: unknown;
-        root_dir?: unknown;
-        stub?: unknown;
-        title?: unknown;
-      };
-      try {
-        body = (await this.readJsonBody(req)) as typeof body;
-      } catch (err) {
-        this.sendJson(res, 400, {
-          error: "invalid_json",
-          message: (err as Error).message,
-        });
-        return;
-      }
-
-      const contractId =
-        typeof body.contract_id === "string" ? body.contract_id.trim() : "";
-      if (!contractId) {
-        this.sendJson(res, 400, {
-          error: "contract_id_required",
-          message: "contract_id 不能为空",
-        });
-        return;
-      }
-
-      if (pathname === "/api/preview/real/stop") {
-        const payload = await this.stopRealPlaytest(contractId);
-        this.sendJson(res, 200, payload);
-        return;
-      }
-
-      // start
-      const loaded = this.orchestrator.getStore().getWithMigration(contractId);
-      const title =
-        typeof body.title === "string"
-          ? body.title
-          : loaded?.contract.intent?.title;
-      const attachUrl =
-        typeof body.attach_url === "string"
-          ? body.attach_url.trim()
-          : undefined;
-      const rootDir =
-        typeof body.root_dir === "string" ? body.root_dir.trim() : undefined;
-      const worktreeDir =
-        typeof (body as { worktree_dir?: unknown }).worktree_dir === "string"
-          ? String((body as { worktree_dir?: unknown }).worktree_dir).trim()
-          : undefined;
-      // TASK-L.5：有 Worktree 时走应用/静态探测，不再默写占位桩；
-      // 仅显式 stub:true 或无 Worktree 时才落桩页。
-      let worktreeExists = false;
-      if (worktreeDir) {
-        worktreeExists = fs.existsSync(worktreeDir);
-      } else {
-        try {
-          worktreeExists = fs.existsSync(
-            getWorktreePath(this.repoRoot, contractId),
-          );
-        } catch {
-          worktreeExists = false;
-        }
-      }
-      const stubExplicit = body.stub === true;
-      const stubFallback =
-        !stubExplicit &&
-        attachUrl === undefined &&
-        (rootDir === undefined || rootDir === "") &&
-        !worktreeExists;
-      const stub = stubExplicit || stubFallback;
-
-      const payload = await this.startRealPlaytest({
-        contractId,
-        stub,
-        ...(attachUrl ? { attachUrl } : {}),
-        ...(rootDir ? { rootDir } : {}),
-        ...(worktreeDir ? { worktreeDir } : {}),
-        ...(title ? { title } : {}),
-      });
-      const plain =
-        payload.status === "ERROR"
-          ? (payload.message ?? NO_PREVIEW_PLAIN_MESSAGE)
-          : stub
-            ? "真机预览已启动（试玩桩）。可在中栏试玩，或点「在浏览器打开」。"
-            : "真机预览已挂载。可在中栏试玩，或点「在浏览器打开」。";
-      this.sendJson(res, payload.status === "ERROR" ? 200 : 200, {
-        ...payload,
-        plain_summary: plain,
-        suggest_viewport: "playtest",
-      });
-    } catch (err) {
-      this.sendActionError(res, err);
-    }
-  }
-
-  /**
-   * AUTH-03：无钥匙一键重开已停用（方案 A）。
-   * 禁止通过未鉴权 HTTP 端点返回携带主 sessionToken 的 launchUrl；
-   * 用户需通过本机 CLI（npx tsx bin/stagent.ts open <repoPath>）重新打开。
-   */
-  private handleSessionRelaunch(
-    _req: http.IncomingMessage,
-    res: http.ServerResponse,
-    method: string,
-  ): void {
-    if (method !== "POST") {
-      this.sendJson(res, 405, { error: "Method not allowed" });
-      return;
-    }
-    this.sendJson(res, 410, {
-      error:
-        "已停用无钥匙一键重开。请在本机终端执行 npx tsx bin/stagent.ts open <项目路径> 重新打开。",
-      code: "E_SESSION_RELAUNCH_DISABLED",
-    });
-  }
-
-  /**
-   * TASK-DS.1：macOS 本机助手 · 系统选夹。
-   * - POST /api/desktop/pick-folder  → 200 { path } | 200 { cancelled: true }
-   *                                   | 501 { code: E_UNSUPPORTED_PLATFORM } | 401
-   * 仅返回绝对路径；打开工作区仍走 /api/recent-projects/open（不另起鉴权旁路）。
-   * 本切片 ≠ TASK-D.1e 完成；不宣称桌面壳闭环。
-   */
-  private handleDesktopPickFolder(
-    _req: http.IncomingMessage,
-    res: http.ServerResponse,
-    method: string,
-    pathname: string,
-  ): void {
-    if (method !== "POST" || pathname !== "/api/desktop/pick-folder") {
-      this.sendJson(res, 404, { error: "Not found" });
-      return;
-    }
-    const result = pickFolderMacOS({ execFileSync });
-    if (!result.ok && result.code === "E_UNSUPPORTED_PLATFORM") {
-      this.sendJson(res, 501, {
-        code: "E_UNSUPPORTED_PLATFORM",
-        error: result.message,
-      });
-      return;
-    }
-    if (!result.ok && result.code === "CANCELLED") {
-      this.sendJson(res, 200, { cancelled: true });
-      return;
-    }
-    if (!result.ok) {
-      this.sendJson(res, 500, {
-        code: result.code,
-        error: result.message,
-      });
-      return;
-    }
-    // 只回路径；Token 不进本响应；后续 open 仍走已鉴权 recent-projects/open
-    this.sendJson(res, 200, { path: result.path });
-  }
-
-  /**
-   * TASK-DS.2：macOS 本机助手 · 新建空项目。
-   * - POST /api/desktop/create-empty-project
-   *     body { parentPath, name }
-   *     → 200 { path } | 4xx { code, error } | 501 E_UNSUPPORTED_PLATFORM | 401
-   * 只回绝对 path；打开工作区仍走 /api/recent-projects/open（不另起鉴权旁路）。
-   * 本切片 ≠ TASK-D.1e 完成；不宣称桌面壳闭环。
-   */
-  private async handleDesktopCreateEmptyProject(
-    req: http.IncomingMessage,
-    res: http.ServerResponse,
-    method: string,
-    pathname: string,
-  ): Promise<void> {
-    if (method !== "POST" || pathname !== "/api/desktop/create-empty-project") {
-      this.sendJson(res, 404, { error: "Not found" });
-      return;
-    }
-    let body: { parentPath?: unknown; name?: unknown };
-    try {
-      body = (await this.readJsonBody(req)) as {
-        parentPath?: unknown;
-        name?: unknown;
-      };
-    } catch (err) {
-      this.sendJson(res, 400, { error: (err as Error).message });
-      return;
-    }
-    const parentPath =
-      typeof body.parentPath === "string" ? body.parentPath : "";
-    const name = typeof body.name === "string" ? body.name : "";
-    const result = createEmptyProject({ parentPath, name });
-    if (!result.ok && result.code === "E_UNSUPPORTED_PLATFORM") {
-      this.sendJson(res, 501, {
-        code: "E_UNSUPPORTED_PLATFORM",
-        error: result.message,
-      });
-      return;
-    }
-    if (!result.ok) {
-      const status = result.code === "E_CREATE_FAILED" ? 500 : 400;
-      this.sendJson(res, status, {
-        code: result.code,
-        error: result.message,
-      });
-      return;
-    }
-    // 只回路径；Token 不进本响应；后续 open 仍走已鉴权 recent-projects/open
-    this.sendJson(res, 200, { path: result.path });
-  }
-
-  /**
-   * TASK-D.1c / C.8c：最近项目列表与打开。
-   * - GET  /api/recent-projects
-   * - POST /api/recent-projects/open  { path }
-   *   · 当前工作区 / 最近列表：一点重开（D.1c）
-   *   · 其它已存在的绝对目录：粘贴路径打开（C.8c；仍需 AUTH + 回环）
-   *   · 明确不含系统文件夹选择器（D.1e）——DS.1 选夹走独立 /api/desktop/pick-folder，不改写本注释语义为 D.1e 完成
-   */
-  private async handleRecentProjects(
-    req: http.IncomingMessage,
-    res: http.ServerResponse,
-    method: string,
-    pathname: string,
-  ): Promise<void> {
-    if (method === "GET" && pathname === "/api/recent-projects") {
-      // 确保当前工作区也出现在列表（用户首次从本 Daemon 进来时）
-      try {
-        recordRecentProject(this.repoRoot);
-      } catch {
-        // ignore
-      }
-      const items = readRecentProjects();
-      this.sendJson(res, 200, { items });
-      return;
-    }
-
-    if (method === "POST" && pathname === "/api/recent-projects/open") {
-      let body: { path?: string };
-      try {
-        body = (await this.readJsonBody(req)) as { path?: string };
-      } catch (err) {
-        this.sendJson(res, 400, { error: (err as Error).message });
-        return;
-      }
-      const rawPath = typeof body.path === "string" ? body.path.trim() : "";
-      if (!rawPath) {
-        this.sendJson(res, 400, { error: "path is required" });
-        return;
-      }
-      const resolved = path.resolve(rawPath);
-      // 当前工作区 / 最近列表：D.1c 一点重开；其它路径：C.8c 粘贴打开（须存在且为目录）
-      const isCurrent = resolved === this.repoRoot;
-      if (!isCurrent && !isRecentProjectPath(resolved)) {
-        try {
-          if (
-            !fs.existsSync(resolved) ||
-            !fs.statSync(resolved).isDirectory()
-          ) {
-            this.sendJson(res, 400, {
-              error: `找不到这个文件夹：${resolved}`,
-              code: "E_PATH_NOT_FOUND",
-            });
-            return;
-          }
-        } catch {
-          this.sendJson(res, 400, {
-            error: `打不开这个路径：${resolved}`,
-            code: "E_PATH_NOT_FOUND",
-          });
-          return;
-        }
-      }
-
-      try {
-        let port: number;
-        let token: string;
-        let reused: boolean;
-        if (isCurrent) {
-          const t = this.getSessionToken();
-          if (!t || this.currentPort === null) {
-            this.sendJson(res, 503, {
-              error: "当前工作台尚未就绪，请稍后再试。",
-            });
-            return;
-          }
-          port = this.currentPort;
-          token = t;
-          reused = true;
-        } else {
-          const session = await ensureWorkspaceSession(resolved);
-          port = session.port;
-          token = session.token;
-          reused = session.reused;
-        }
-        const launch = buildWorkspaceLaunchUrl(
-          { port, token },
-          {
-            forceUiUrl: process.env["STAGENT_UI_URL"] !== undefined,
-            ...(process.env["STAGENT_UI_URL"]
-              ? { uiUrl: process.env["STAGENT_UI_URL"] }
-              : {}),
-          },
-        );
-        try {
-          recordRecentProject(resolved);
-        } catch {
-          // ignore
-        }
-        // 响应含 launchUrl（fragment 带 token）；仅经已鉴权的本机通道返回，日志不打印 token
-        this.sendJson(res, 200, {
-          path: resolved,
-          port,
-          reused,
-          sameOrigin: launch.sameOrigin,
-          uiUrl: launch.uiUrl,
-          launchUrl: launch.launchUrl,
-        });
-      } catch (err) {
-        if (err instanceof PidLockError) {
-          this.sendJson(res, 409, {
-            error: err.message,
-            code: err.code,
-          });
-          return;
-        }
-        this.sendJson(res, 500, { error: (err as Error).message });
-      }
-      return;
-    }
-
-    this.sendJson(res, 404, { error: "Not found" });
-  }
-
-  /**
    * `POST /api/supervisor/journey` —— 非技术旅程右侧唯一入口分流（TASK-S.6）。
    *
    * 根据白话意图静默路由：质疑 → dispute；大事 → 草案；小事 → Fast Path（免强制 Demo）。
@@ -4159,7 +3787,7 @@ export class StagentDaemon {
 
     // AUTH-03：无钥匙一键重开已停用（返回 410 Gone，绝不签发/暴露 Token）
     if (pathname === "/api/session/relaunch") {
-      this.handleSessionRelaunch(req, res, method);
+      handleSessionRelaunchRoute(this, req, res, method);
       return;
     }
 
@@ -4262,154 +3890,12 @@ export class StagentDaemon {
       return;
     }
 
-    // TASK-L.17c：试玩门禁读侧（薄路由）。只委托 evaluatePlaytestGuard，零改判定逻辑。
-    if (pathname === "/api/playtest/status") {
-      if (!this.isAuthorized(req)) {
-        this.sendJson(res, 401, { error: "Unauthorized" });
-        return;
-      }
-      if (method !== "GET") {
-        this.sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
-      const contractId = (
-        parsedUrl.searchParams.get("contract_id") ?? ""
-      ).trim();
-      if (!contractId) {
-        this.sendJson(res, 400, {
-          error: "contract_id_required",
-          code: "E_PLAYTEST_CONTRACT_REQUIRED",
-          message: "需要 contract_id",
-        });
-        return;
-      }
-      const verdict = evaluatePlaytestGuard({
-        repoRoot: this.repoRoot,
-        contractId,
-      });
-      this.sendJson(res, 200, verdict);
+    if (
+      await handlePlaytestRoutes(this, req, res, method, pathname, parsedUrl)
+    ) {
       return;
     }
-
-    // TASK-L.17b：结构化试玩证据。请求体只收 contract_id + user_verdict；
-    // release_id / timestamp / operator 一律服务端装配（防伪造用户认可）。
-    if (pathname === "/api/playtest/evidence") {
-      if (!this.isAuthorized(req)) {
-        this.sendJson(res, 401, { error: "Unauthorized" });
-        return;
-      }
-      if (method !== "POST") {
-        this.sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
-      let rawBody: unknown = {};
-      try {
-        rawBody = await this.readJsonBody(req);
-      } catch (err) {
-        this.sendJson(res, 400, {
-          error: (err as Error).message,
-          code: "E_PLAYTEST_BAD_REQUEST",
-        });
-        return;
-      }
-      const result = handlePlaytestEvidenceRequest(this.repoRoot, rawBody);
-      this.sendJson(res, result.status, result.body);
-      return;
-    }
-
-    // TASK-L.17d：参考站抓取成果 → CompareView snapshots（薄读侧）。
-    // 经 WebIngestProxy 受控 GET；screenshot_url 本卡恒 null；不持久化快照库。
-    if (pathname === "/api/playtest/reference-snapshots") {
-      if (!this.isAuthorized(req)) {
-        this.sendJson(res, 401, { error: "Unauthorized" });
-        return;
-      }
-      if (method !== "GET") {
-        this.sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
-      const contractId = parsedUrl.searchParams.get("contract_id");
-      const result = await handleReferenceSnapshotsRequest(
-        this.repoRoot,
-        contractId,
-      );
-      this.sendJson(res, result.status, result.body);
-      return;
-    }
-    // TASK-L.14：凭据保险库 HTTP（永不返回明文值）
-    if (method === "GET" && pathname === "/api/vault") {
-      if (!this.isAuthorized(req)) {
-        this.sendJson(res, 401, { error: "Unauthorized" });
-        return;
-      }
-      try {
-        const vault = this.vault ?? getActiveVault();
-        const names = vault ? await vault.listNames() : [];
-        this.sendJson(res, 200, {
-          names,
-          backend: vault?.backendKind ?? null,
-        });
-      } catch (err) {
-        this.sendJson(res, 500, { error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (method === "PUT" && pathname.startsWith("/api/vault/")) {
-      if (!this.isAuthorized(req)) {
-        this.sendJson(res, 401, { error: "Unauthorized" });
-        return;
-      }
-      const name = decodeURIComponent(pathname.slice("/api/vault/".length));
-      try {
-        const body = (await this.readJsonBody(req)) as { value?: string };
-        if (typeof body.value !== "string") {
-          this.sendJson(res, 400, {
-            error: "value is required",
-            code: "E_VAULT_NAME_INVALID",
-          });
-          return;
-        }
-        let vault = this.vault ?? getActiveVault();
-        if (!vault) {
-          vault = await createVault({ repoRoot: this.repoRoot });
-          this.vault = vault;
-          setActiveVault(vault);
-        }
-        await vault.setSecret(name, body.value);
-        this.sendJson(res, 200, { ok: true, name });
-      } catch (err) {
-        if (err instanceof VaultError) {
-          const status =
-            err.code === "E_VAULT_VALUE_TOO_SHORT" ||
-            err.code === "E_VAULT_NAME_INVALID"
-              ? 400
-              : 404;
-          this.sendJson(res, status, { error: err.message, code: err.code });
-          return;
-        }
-        this.sendJson(res, 500, { error: (err as Error).message });
-      }
-      return;
-    }
-
-    if (method === "DELETE" && pathname.startsWith("/api/vault/")) {
-      if (!this.isAuthorized(req)) {
-        this.sendJson(res, 401, { error: "Unauthorized" });
-        return;
-      }
-      const name = decodeURIComponent(pathname.slice("/api/vault/".length));
-      try {
-        const vault = this.vault ?? getActiveVault();
-        if (vault) await vault.deleteSecret(name);
-        this.sendJson(res, 200, { ok: true, name });
-      } catch (err) {
-        if (err instanceof VaultError) {
-          this.sendJson(res, 400, { error: err.message, code: err.code });
-          return;
-        }
-        this.sendJson(res, 500, { error: (err as Error).message });
-      }
+    if (await handleVaultRoutes(this, req, res, method, pathname)) {
       return;
     }
 
@@ -4521,7 +4007,7 @@ export class StagentDaemon {
         this.sendJson(res, 401, { error: "Unauthorized" });
         return;
       }
-      await this.handleRealPlaytest(req, res, method, pathname, parsedUrl);
+      await handlePreviewRoutes(this, req, res, method, pathname, parsedUrl);
       return;
     }
 
@@ -4530,7 +4016,7 @@ export class StagentDaemon {
         this.sendJson(res, 401, { error: "Unauthorized" });
         return;
       }
-      this.handleDesktopPickFolder(req, res, method, pathname);
+      handleDesktopPickFolderRoute(this, req, res, method, pathname);
       return;
     }
 
@@ -4539,7 +4025,13 @@ export class StagentDaemon {
         this.sendJson(res, 401, { error: "Unauthorized" });
         return;
       }
-      await this.handleDesktopCreateEmptyProject(req, res, method, pathname);
+      await handleDesktopCreateEmptyProjectRoute(
+        this,
+        req,
+        res,
+        method,
+        pathname,
+      );
       return;
     }
 
@@ -4548,7 +4040,7 @@ export class StagentDaemon {
         this.sendJson(res, 401, { error: "Unauthorized" });
         return;
       }
-      await this.handleRecentProjects(req, res, method, pathname);
+      await handleRecentProjectsRoute(this, req, res, method, pathname);
       return;
     }
 
