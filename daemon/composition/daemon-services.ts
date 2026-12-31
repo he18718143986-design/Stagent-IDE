@@ -9,7 +9,7 @@ import { resolveConsolePublicDir } from "../console/static-host";
 import { defaultChatAdapters } from "../chat/default-adapters";
 import { WebSocketGateway } from "../ws/websocket-gateway";
 import { McpHttpServer } from "../mcp/http-server";
-import { isMcpAuthorizedRequest } from "../http/auth";
+import { isMcpAuthorized } from "../http/auth";
 import { TaskGraphEngine } from "../graph/graph-engine";
 import { EvidenceWatcherService } from "../watcher/evidence-watcher-service";
 import { BaselineService } from "../baseline/daemon-baseline-service";
@@ -144,7 +144,7 @@ export function createDaemonServices(
   const mcpServer = new McpHttpServer({
     gateway: () => orchestratorRef?.getActiveGateway() ?? undefined,
     isAuthorized: (req) =>
-      isMcpAuthorizedRequest(
+      isMcpAuthorized(
         req,
         lifecycleRef?.getMcpToken() ?? null,
         lifecycleRef?.getSessionToken() ?? null,

@@ -10,14 +10,23 @@ import type { DaemonServerOptions } from "./server-options";
 export {
   DEFAULT_PERSISTENCE_GC_INTERVAL_MS,
   E_MODEL_GATEWAY_CHILD_UNAVAILABLE,
+  type DaemonServerOptions,
+  type DaemonStatusResponse,
+  type ModelGatewayChildFault,
+  type ModelGatewayChildWiringOptions,
+  type PersistenceRecoveryReport,
 } from "./server-options";
-export type {
-  DaemonServerOptions,
-  DaemonStatusResponse,
-  ModelGatewayChildFault,
-  ModelGatewayChildWiringOptions,
-  PersistenceRecoveryReport,
-} from "./server-options";
+export {
+  handleDesktopCreateEmptyProjectRoute as handleDesktopCreateEmptyProject,
+  handleDesktopPickFolderRoute as handleDesktopPickFolder,
+} from "./http/desktop-routes";
+export { handleSupervisorJourneyRoute as handleSupervisorJourney } from "./http/journey-routes";
+export { handleHttpRequestRoute as handleHttpRequest } from "./http/http-router";
+export { handleSchemeSnapshotRoute as handleSchemeSnapshot } from "./http/scheme-routes";
+export { handleTaskGraphRoutes as handleTaskGraph } from "./http/graph-routes";
+export { isMcpAuthorized } from "./http/auth";
+export { ensureIntentCompilerHost } from "./supervisor/intent-compiler/service";
+export { publishPresentationState } from "./state/presentation-broadcaster";
 
 /**
  * Stagent Daemon 入口。

@@ -6,7 +6,7 @@ import {
   writeJsonResponse,
 } from "./http/http-response";
 import type { DaemonServerOptions } from "./server-options";
-import { isAuthorizedRequest, isMcpAuthorizedRequest } from "./http/auth";
+import { isAuthorizedRequest, isMcpAuthorized } from "./http/auth";
 import { resolveSafeWorktreePath } from "./http/file-context";
 import { repoStatusFingerprint } from "./git/worktree-manager";
 import { appendWorkerTerminalLog } from "./core/debug-log";
@@ -416,11 +416,7 @@ export class DaemonFacade {
 
   /** TASK-W.8 / TASK-P1.11：受管 MCP 端点专用鉴权（mcpToken 或主 sessionToken）。 */
   isMcpAuthorized(req: http.IncomingMessage): boolean {
-    return isMcpAuthorizedRequest(
-      req,
-      this.getMcpToken(),
-      this.getSessionToken(),
-    );
+    return isMcpAuthorized(req, this.getMcpToken(), this.getSessionToken());
   }
 
   readJsonBody(req: http.IncomingMessage): Promise<unknown> {

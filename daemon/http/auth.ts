@@ -27,7 +27,7 @@ export function isAuthorizedRequest(
  *    严格禁止 mcpToken 越权访问任何管理控制台 API（如 /api/contracts、/api/supervisor 等）。
  * 2. 控制台 / 调试工具凭主 sessionToken 亦可通行。
  */
-export function isMcpAuthorizedRequest(
+export function isMcpAuthorized(
   req: http.IncomingMessage,
   mcpToken: string | null,
   sessionToken: string | null,

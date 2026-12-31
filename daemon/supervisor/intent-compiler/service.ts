@@ -17,6 +17,43 @@ export interface IntentCompilerServiceOptions {
 }
 
 /**
+ * 懒创建意图编译宿主（原本的 ensureIntentCompilerHost）。
+ * 生产路径显式看钥匙。测试桩固定为有钥匙，避免被进程钥匙挡掉；
+ * 显式 null 客户端仍因 modelClient === null 走离线。
+ */
+export function ensureIntentCompilerHost(config: {
+  repoRoot: string;
+  modelClient: IntentCompilerModelClient | null;
+  usesProductionClient: boolean;
+  setTimeoutFn?: ((fn: () => void, ms: number) => unknown) | undefined;
+  clearTimeoutFn?: ((handle: unknown) => void) | undefined;
+}): IntentCompilerHost {
+  return createIntentCompilerHost({
+    repoRoot: config.repoRoot,
+    modelClient: config.modelClient,
+    hasModelKey: config.usesProductionClient
+      ? () => getRuntimeKey() != null
+      : () => true,
+    ...(config.setTimeoutFn === undefined
+      ? {}
+      : { setTimeoutFn: config.setTimeoutFn }),
+    ...(config.clearTimeoutFn === undefined
+      ? {}
+      : { clearTimeoutFn: config.clearTimeoutFn }),
+    onLog: (entry) => {
+      try {
+        appendDaemonLog(config.repoRoot, {
+          kind: "intent_compiler",
+          detail: entry,
+        });
+      } catch {
+        /* 日志失败不影响编译 */
+      }
+    },
+  });
+}
+
+/**
  * 意图编译器宿主（TASK-J.10）的懒惰生命周期与重试入口。
  * 生产路径在用户消息落盘后调用 ensureHost().commitUserTurn；
  * 宿主首次需要时才创建，避免无关启动路径触碰磁盘。
@@ -46,31 +83,12 @@ export class IntentCompilerService {
   }
 
   ensureHost(): IntentCompilerHost {
-    if (this.host) return this.host;
-    this.host = createIntentCompilerHost({
+    this.host ??= ensureIntentCompilerHost({
       repoRoot: this.options.repoRoot,
       modelClient: this.modelClient,
-      // 生产路径显式看钥匙。测试桩固定为有钥匙，避免被进程钥匙挡掉；
-      // 显式 null 客户端仍因 modelClient === null 走离线。
-      hasModelKey: this.usesProductionClient
-        ? () => getRuntimeKey() != null
-        : () => true,
-      ...(this.setTimeoutFn === undefined
-        ? {}
-        : { setTimeoutFn: this.setTimeoutFn }),
-      ...(this.clearTimeoutFn === undefined
-        ? {}
-        : { clearTimeoutFn: this.clearTimeoutFn }),
-      onLog: (entry) => {
-        try {
-          appendDaemonLog(this.options.repoRoot, {
-            kind: "intent_compiler",
-            detail: entry,
-          });
-        } catch {
-          /* 日志失败不影响编译 */
-        }
-      },
+      usesProductionClient: this.usesProductionClient,
+      setTimeoutFn: this.setTimeoutFn,
+      clearTimeoutFn: this.clearTimeoutFn,
     });
     return this.host;
   }

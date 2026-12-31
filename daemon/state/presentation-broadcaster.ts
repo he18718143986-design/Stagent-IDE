@@ -27,6 +27,75 @@ export interface PresentationBroadcasterOptions {
 }
 
 /**
+ * TASK-D.3：投影 → 落盘 → 广播。
+ *
+ * 顺序不可颠倒：先落盘再广播，保证"前端收到状态"与"重连能读回"是同一份事实。
+ * 若当前信息不足以给出确定性展示态（projectContract 返回 null），
+ * 不广播也不落盘——宁可让界面停在上一帧，也不给用户一个错误的进度。
+ */
+export function publishPresentationState(
+  options: PresentationBroadcasterOptions,
+  stateSeq: SessionSeqTracker,
+  contract: SoftwareContract,
+  signals?: DaemonRuntimeSignals,
+): number {
+  const repoRoot = options.repoRoot;
+  const contractId = contract.contract_id;
+
+  if (contract.lifecycle_state === "PENDING_RESUME") {
+    options.deadlock.watchResume(contractId);
+  } else {
+    options.deadlock.unwatchResume(contractId);
+  }
+
+  const baseSignals: DaemonRuntimeSignals = signals ?? {
+    stopping_requested: options.stoppingContracts.has(contractId),
+    evidence: readLatestEvidenceSignal(repoRoot, contractId),
+    target_branch_ahead: options.targetAdvancedContracts.has(contractId),
+    real_preview_running: options.isRealPreviewRunning(contractId),
+  };
+  // TASK-P1.34：MERGED 一律在此统一注入权威归档信号（只读 audit-manifest），
+  // 覆盖默认组装与真机试玩启停两处显式组装；调用方显式给出时以调用方为准。
+  const record = projectContract(
+    contract,
+    contract.lifecycle_state === "MERGED" &&
+      baseSignals.archive_ok === undefined
+      ? {
+          ...baseSignals,
+          archive_ok: readArchiveSignal(repoRoot, contractId),
+        }
+      : baseSignals,
+  );
+  if (!record) return 0;
+
+  persistPresentation(repoRoot, record);
+  const seq = stateSeq.next();
+  const demo = readDemoConfirm(repoRoot);
+  return options.broadcast(
+    "STATE_CHANGED",
+    toStateChangedPayload(record, {
+      seq,
+      demo_confirmed: demo?.confirmed === true,
+      demo_mode: demo?.demo_mode ?? null,
+      // TASK-J.8：表外组合写 daemon.jsonl 告警（沿用 C.17 日志），不进前端载荷
+      on_journey_warning: (warning, input) =>
+        appendDaemonLog(repoRoot, {
+          level: "warn",
+          kind: "journey_stage",
+          contractId,
+          code: warning,
+          detail: {
+            delivery_state: input.delivery_state,
+            transient: input.transient,
+            lifecycle_state: input.lifecycle_state,
+            presentation_state: input.presentation_state,
+          },
+        }),
+    }),
+  );
+}
+
+/**
  * TASK-D.3 / C.12b：合同展示态的投影 → 落盘 → 广播，以及重连回放。
  * 状态序号 state_seq 归属本服务，保证落盘与广播是同一份事实。
  */
@@ -52,66 +121,14 @@ export class PresentationBroadcaster {
   }
 
   /**
-   * TASK-D.3：投影 → 落盘 → 广播。
-   *
-   * 顺序不可颠倒：先落盘再广播，保证"前端收到状态"与"重连能读回"是同一份事实。
-   * 若当前信息不足以给出确定性展示态（projectContract 返回 null），
-   * 不广播也不落盘——宁可让界面停在上一帧，也不给用户一个错误的进度。
+   * TASK-D.3：投影 → 落盘 → 广播（实现见模块函数 publishPresentationState）。
    */
   publish(contract: SoftwareContract, signals?: DaemonRuntimeSignals): number {
-    const repoRoot = this.options.repoRoot;
-    const contractId = contract.contract_id;
-
-    if (contract.lifecycle_state === "PENDING_RESUME") {
-      this.options.deadlock.watchResume(contractId);
-    } else {
-      this.options.deadlock.unwatchResume(contractId);
-    }
-
-    const baseSignals: DaemonRuntimeSignals = signals ?? {
-      stopping_requested: this.options.stoppingContracts.has(contractId),
-      evidence: readLatestEvidenceSignal(repoRoot, contractId),
-      target_branch_ahead: this.options.targetAdvancedContracts.has(contractId),
-      real_preview_running: this.options.isRealPreviewRunning(contractId),
-    };
-    // TASK-P1.34：MERGED 一律在此统一注入权威归档信号（只读 audit-manifest），
-    // 覆盖默认组装与真机试玩启停两处显式组装；调用方显式给出时以调用方为准。
-    const record = projectContract(
+    return publishPresentationState(
+      this.options,
+      this.stateSeq,
       contract,
-      contract.lifecycle_state === "MERGED" &&
-        baseSignals.archive_ok === undefined
-        ? {
-            ...baseSignals,
-            archive_ok: readArchiveSignal(repoRoot, contractId),
-          }
-        : baseSignals,
-    );
-    if (!record) return 0;
-
-    persistPresentation(repoRoot, record);
-    const seq = this.stateSeq.next();
-    const demo = readDemoConfirm(repoRoot);
-    return this.options.broadcast(
-      "STATE_CHANGED",
-      toStateChangedPayload(record, {
-        seq,
-        demo_confirmed: demo?.confirmed === true,
-        demo_mode: demo?.demo_mode ?? null,
-        // TASK-J.8：表外组合写 daemon.jsonl 告警（沿用 C.17 日志），不进前端载荷
-        on_journey_warning: (warning, input) =>
-          appendDaemonLog(repoRoot, {
-            level: "warn",
-            kind: "journey_stage",
-            contractId,
-            code: warning,
-            detail: {
-              delivery_state: input.delivery_state,
-              transient: input.transient,
-              lifecycle_state: input.lifecycle_state,
-              presentation_state: input.presentation_state,
-            },
-          }),
-      }),
+      signals,
     );
   }
 
