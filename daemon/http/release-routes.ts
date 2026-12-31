@@ -1,5 +1,5 @@
 import type http from "node:http";
-import { ReleaseManager, listReleaseRecords } from "../release/release-manager";
+import { ReleaseManager } from "../release/release-manager";
 import { ReleaseInvariantError } from "../../src/lib/release/release";
 import { loadReleaseTargets } from "../release/targets-store";
 

@@ -45,6 +45,8 @@ import {
 import { getWorktreePath } from "../git/worktree-manager";
 import { ReleaseManager } from "../release/release-manager";
 
+export type DaemonBroadcastFn = <T>(type: IpcFrameType, payload?: T) => number;
+
 export interface DaemonServices {
   repoRoot: string;
   host: string;
@@ -78,7 +80,9 @@ export interface DaemonServices {
   lifecycle: DaemonLifecycle;
   stoppingContracts: Set<string>;
   targetAdvancedContracts: Set<string>;
-  broadcast: <T>(type: IpcFrameType, payload?: T) => number;
+  broadcast: DaemonBroadcastFn;
+  /** 组合根挂接 Daemon 公开 broadcast（使实例级拦截/观测与既有行为一致）。 */
+  setBroadcastDispatch: (fn: DaemonBroadcastFn) => void;
   getReleaseManager: () => ReleaseManager;
 }
 
@@ -129,8 +133,13 @@ export function createDaemonServices(
       presentationRef?.replay(ws);
     },
   });
-  const broadcast = <T>(type: IpcFrameType, payload?: T): number =>
+  let broadcastDispatch: DaemonBroadcastFn = (type, payload) =>
     webSocketGateway.broadcast(type, payload);
+  const broadcast: DaemonBroadcastFn = (type, payload) =>
+    broadcastDispatch(type, payload);
+  const setBroadcastDispatch = (fn: DaemonBroadcastFn): void => {
+    broadcastDispatch = fn;
+  };
 
   const mcpServer = new McpHttpServer({
     gateway: () => orchestratorRef?.getActiveGateway() ?? undefined,
@@ -460,6 +469,7 @@ export function createDaemonServices(
     stoppingContracts,
     targetAdvancedContracts,
     broadcast,
+    setBroadcastDispatch,
     getReleaseManager,
   };
 }

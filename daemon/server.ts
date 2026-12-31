@@ -28,6 +28,9 @@ export type {
 export class StagentDaemon extends DaemonFacade {
   constructor(options: DaemonServerOptions) {
     super(createDaemonServices(options));
+    this.services.setBroadcastDispatch((type, payload) =>
+      this.broadcast(type, payload),
+    );
     this.services.lifecycle.setHttpRequestHandler((req, res) => {
       void handleHttpRequestRoute(this, req, res);
     });
