@@ -1,7 +1,9 @@
 import type http from "node:http";
 
 /** Preserve the daemon's existing 1 MiB JSON request-body contract. */
-export function readJsonRequestBody(req: http.IncomingMessage): Promise<unknown> {
+export function readJsonRequestBody(
+  req: http.IncomingMessage,
+): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let raw = "";
     const limit = 1024 * 1024;
