@@ -11,6 +11,7 @@ on:
       - "Dockerfile.verification.dockerignore"
       - ".github/workflows/verification-image.yml"
       - "tests/daemon/p1-81-verification-in-container.test.ts"
+      - "daemon/**"
   push:
     branches: [main]
     paths:
