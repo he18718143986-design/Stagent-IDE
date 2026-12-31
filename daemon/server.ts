@@ -195,6 +195,10 @@ import {
   handleScopePreflightRoute,
 } from "./http/scheme-routes";
 import { handleSupervisorDraftRoute } from "./http/supervisor-draft-routes";
+import {
+  handleBaselineRoute,
+  handleRecordsRoute,
+} from "./http/records-baseline-routes";
 import { handleSupervisorPrototypeRoute } from "./http/prototype-routes";
 import {
   handleClientEventsRoute,
@@ -552,7 +556,7 @@ export class StagentDaemon {
   readonly previews: PreviewService;
   private stopSweepFn: (() => void) | null = null;
   /** TASK-C.14：打开即扫的渐进基线 */
-  private readonly baseline: BaselineService;
+  readonly baseline: BaselineService;
   /** TASK-J.10：意图编译器宿主（用户消息 → 方案补丁 CAS） */
   readonly intentCompiler: IntentCompilerService;
   /**
@@ -1649,7 +1653,7 @@ export class StagentDaemon {
         this.sendJson(res, 401, { error: "Unauthorized" });
         return;
       }
-      await this.handleRecords(req, res, method, pathname);
+      await handleRecordsRoute(this, req, res, method, pathname);
       return;
     }
 
@@ -1658,7 +1662,7 @@ export class StagentDaemon {
         this.sendJson(res, 401, { error: "Unauthorized" });
         return;
       }
-      await this.handleBaseline(req, res, method, pathname);
+      await handleBaselineRoute(this, req, res, method, pathname);
       return;
     }
 
@@ -1948,114 +1952,6 @@ export class StagentDaemon {
    * POST /api/baseline/scan      —— 强制重扫
    * POST /api/baseline/accept    —— 「认可此基线作为后续参考」（≠授权施工）
    */
-
-  /**
-   * TASK-H.8：records 脱敏导出 / 单项目清理（本地权威，不上云）。
-   * POST /api/records/export   —— 脱敏 zip
-   * POST /api/records/cleanup  —— 幂等清除 .stagent/records/
-   */
-  private async handleRecords(
-    req: http.IncomingMessage,
-    res: http.ServerResponse,
-    method: string,
-    pathname: string,
-  ): Promise<void> {
-    if (method !== "POST") {
-      this.sendJson(res, 405, { error: "Method not allowed" });
-      return;
-    }
-    if (pathname === "/api/records/export") {
-      let outPath: string | undefined;
-      try {
-        const body = (await this.readJsonBody(req).catch(() => ({}))) as {
-          out_path?: unknown;
-        };
-        if (typeof body.out_path === "string" && body.out_path.trim()) {
-          outPath = body.out_path.trim();
-        }
-      } catch {
-        /* empty body ok */
-      }
-      const result = exportRedactedRecordsZip({
-        repoRoot: this.repoRoot,
-        ...(outPath ? { outPath } : {}),
-      });
-      this.sendJson(res, result.ok ? 200 : 400, result);
-      return;
-    }
-    if (pathname === "/api/records/cleanup") {
-      const result = cleanupProjectRecords(this.repoRoot);
-      this.sendJson(res, result.ok ? 200 : 400, result);
-      return;
-    }
-    this.sendJson(res, 404, { error: "Not found" });
-  }
-
-  private async handleBaseline(
-    req: http.IncomingMessage,
-    res: http.ServerResponse,
-    method: string,
-    pathname: string,
-  ): Promise<void> {
-    try {
-      if (method === "GET" && pathname === "/api/baseline") {
-        let archive = getLatestBaseline(this.repoRoot);
-        if (!archive || archive.phase === "idle") {
-          void this.ensureBaselineScan();
-          archive = getLatestBaseline(this.repoRoot);
-        } else if (
-          archive.phase === "p0" ||
-          archive.phase === "p1" ||
-          archive.phase === "p2"
-        ) {
-          void this.ensureBaselineScan();
-        }
-        this.sendJson(res, 200, {
-          archive,
-          scanning: this.baseline.isScanning(),
-          accept_label: "认可此基线作为后续参考",
-          grants_construction: false,
-        });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/api/baseline/scan") {
-        const archive = await this.ensureBaselineScan(true);
-        this.sendJson(res, 200, {
-          archive,
-          scanning: false,
-          accept_label: "认可此基线作为后续参考",
-          grants_construction: false,
-        });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/api/baseline/accept") {
-        let body: { scan_id?: string } = {};
-        try {
-          body = (await this.readJsonBody(req)) as { scan_id?: string };
-        } catch {
-          body = {};
-        }
-        const archive = acceptBaselineAsReference(
-          this.repoRoot,
-          typeof body.scan_id === "string" ? body.scan_id : undefined,
-        );
-        this.baseline.broadcastProgress(archive, "accepted");
-        this.sendJson(res, 200, {
-          archive,
-          accepted: true,
-          grants_construction: false,
-          note: "已认可为后续参考；未授予施工写权，未签发 exec_token",
-        });
-        return;
-      }
-
-      this.sendJson(res, 404, { error: "Not Found", path: pathname });
-    } catch (err) {
-      this.sendJson(res, 400, { error: (err as Error).message });
-    }
-  }
 
   private installSignalHandlers(): void {
     const handleSignal = () => {
