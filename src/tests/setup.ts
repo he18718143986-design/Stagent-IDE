@@ -77,6 +77,11 @@ if (hasDom) {
     );
   });
 
+  // jsdom 未实现 Element.scrollIntoView；AgentChatPane 自动滚动会调用它
+  if (typeof Element.prototype.scrollIntoView !== "function") {
+    Element.prototype.scrollIntoView = () => {};
+  }
+
   Object.defineProperty(window, "scrollTo", {
     writable: true,
     value: () => {},

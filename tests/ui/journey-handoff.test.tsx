@@ -410,7 +410,7 @@ describe("J-02 冻结后发送不回写方案", () => {
   it("冻结后：搭档 send 1 次，rebuildSchemeFromCorpus 0 次，revision 不变", async () => {
     resetConfirmSchemeTransactionsForTest();
     const rebuildSpy = vi.spyOn(schemeDraftMod, "rebuildSchemeFromCorpus");
-    const send = vi.fn(async () => {});
+    const send = vi.fn(async () => true);
     const frozen = makeScheme({ frozen: true, scheme_revision: 5 });
     let revision = frozen.scheme_revision;
 
