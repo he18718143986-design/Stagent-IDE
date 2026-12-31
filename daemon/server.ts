@@ -314,6 +314,7 @@ import {
   type DaemonRuntimeSignals,
 } from "./state/presentation-projector";
 import { PresentationBroadcaster } from "./state/presentation-broadcaster";
+import { PersistenceHealingService } from "./lifecycle/persistence-healing";
 import type { SoftwareContract } from "../src/lib/contract.schema";
 import type { EvidenceBundle } from "../src/lib/evidence.schema";
 import { EvidenceWatcherService } from "./watcher/evidence-watcher-service";
@@ -515,8 +516,7 @@ export class StagentDaemon {
   /** TASK-P1.10：持久化定时 GC（unref；stop() 清理） */
   private persistenceGcTimer: NodeJS.Timeout | null = null;
   private readonly persistenceGcIntervalMs: number;
-  private lastPersistenceRecoveryReport: PersistenceRecoveryReport | null =
-    null;
+  private readonly persistenceHealing: PersistenceHealingService;
   private currentPort: number | null = null;
   private running: boolean = false;
   private stopping: boolean = false;
@@ -835,6 +835,12 @@ export class StagentDaemon {
         this.isRealPreviewRunning(contractId),
       broadcast: (type, payload) => this.broadcast(type, payload),
     });
+    this.persistenceHealing = new PersistenceHealingService({
+      repoRoot: this.repoRoot,
+      orchestrator: this.orchestrator,
+      publishPresentationState: (contract) =>
+        this.presentation.publish(contract),
+    });
   }
 
   /** 最近一次启动时的崩溃自愈报告（便于状态端点与测试观测） */
@@ -844,78 +850,7 @@ export class StagentDaemon {
 
   /** TASK-P1.10：最近一次持久化自愈/GC 报告（启动或定时），只读观测 */
   getPersistenceRecoveryReport(): PersistenceRecoveryReport | null {
-    return this.lastPersistenceRecoveryReport;
-  }
-
-  /**
-   * TASK-P1.10（GAP-P19-02）：持久化自愈与 GC 的生产接入点。
-   * 启动阶段：归档补偿 Outbox 自愈 → Outbox GC → Nonce GC；定时阶段只做两项 GC。
-   * 每步独立 try/catch：失败不阻止 Daemon 启动、不影响后续步骤，错误写入报告并尽力写 daemon 日志。
-   */
-  private runPersistenceSelfHealing(
-    phase: "startup" | "interval",
-  ): PersistenceRecoveryReport {
-    const report: PersistenceRecoveryReport = {
-      phase,
-      ran_at: new Date().toISOString(),
-      archiveSelfHealing: null,
-      archiveRetryGc: null,
-      nonceGc: null,
-      nonceStorageDir: null,
-      errors: [],
-    };
-    const fail = (step: string, err: unknown): void => {
-      report.errors.push(
-        `${step}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    };
-    if (phase === "startup") {
-      try {
-        report.archiveSelfHealing = recoverAndCompensateMergeArchives(
-          this.repoRoot,
-        );
-      } catch (err) {
-        fail("archive_self_healing", err);
-      }
-      // TASK-P1.34：自愈后重投影 MERGED 合同并落盘 / 广播，使补偿成功收敛到「已交付归档」，
-      // 并把旧快照里无条件的「已交付归档」按权威归档信号更正；重连回放读到的是同一份事实。
-      try {
-        for (const contract of this.orchestrator.getStore().list()) {
-          if (contract.lifecycle_state === "MERGED") {
-            this.presentation.publish(contract);
-          }
-        }
-      } catch (err) {
-        fail("archive_presentation_refresh", err);
-      }
-    }
-    try {
-      report.archiveRetryGc = pruneArchiveRetryQueue(this.repoRoot);
-    } catch (err) {
-      fail("archive_retry_gc", err);
-    }
-    try {
-      const nonceStore = getDefaultWitnessNonceStore({
-        repoRoot: this.repoRoot,
-      });
-      report.nonceStorageDir = nonceStore.getStorageDir();
-      report.nonceGc = nonceStore.pruneExpiredNonces();
-    } catch (err) {
-      fail("nonce_gc", err);
-    }
-    this.lastPersistenceRecoveryReport = report;
-    if (report.errors.length > 0) {
-      try {
-        appendDaemonLog(this.repoRoot, {
-          level: "warn",
-          kind: "persistence_self_healing_failed",
-          detail: { phase, errors: report.errors },
-        });
-      } catch {
-        /* ignore */
-      }
-    }
-    return report;
+    return this.persistenceHealing.getReport();
   }
 
   get isRunning(): boolean {
@@ -975,17 +910,9 @@ export class StagentDaemon {
       // TASK-P1.10（GAP-P19-02）：同一启动恢复点接入归档 Outbox 自愈与 Nonce/Outbox GC；
       // 内部逐步隔离，此处再兜一层，确保任何异常都不阻止启动
       try {
-        this.runPersistenceSelfHealing("startup");
+        this.persistenceHealing.run("startup");
       } catch (err) {
-        this.lastPersistenceRecoveryReport = {
-          phase: "startup",
-          ran_at: new Date().toISOString(),
-          archiveSelfHealing: null,
-          archiveRetryGc: null,
-          nonceGc: null,
-          nonceStorageDir: null,
-          errors: [`persistence_self_healing: ${(err as Error).message}`],
-        };
+        this.persistenceHealing.recordStartupFailure(err);
       }
     }
 
@@ -1063,7 +990,7 @@ export class StagentDaemon {
     if (this.enableCrashRecovery && this.persistenceGcIntervalMs > 0) {
       this.persistenceGcTimer = setInterval(() => {
         try {
-          this.runPersistenceSelfHealing("interval");
+          this.persistenceHealing.run("interval");
         } catch {
           /* 定时 GC 尽力而为 */
         }
