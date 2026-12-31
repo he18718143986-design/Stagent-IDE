@@ -37,7 +37,6 @@ export interface DaemonLifecycleDeps {
   chat: ChatSessionManager;
   baseline: BaselineService;
   deadlock: DeadlockResilience;
-  onHttpRequest: (req: http.IncomingMessage, res: http.ServerResponse) => void;
   stopReleaseWatches: () => void;
 }
 
@@ -58,9 +57,19 @@ export class DaemonLifecycle {
   private stopSweepFn: (() => void) | null = null;
   private signalCleanupFn: (() => void) | null = null;
   private lastRecoveryReport: RecoveryReport | null = null;
+  private httpRequestHandler:
+    ((req: http.IncomingMessage, res: http.ServerResponse) => void) | null =
+    null;
 
   constructor(private readonly deps: DaemonLifecycleDeps) {
     this.mcpToken = randomBytes(32).toString("hex");
+  }
+
+  /** 组合根在构造完成后挂接 HTTP 路由入口；每次请求时调用。 */
+  setHttpRequestHandler(
+    handler: (req: http.IncomingMessage, res: http.ServerResponse) => void,
+  ): void {
+    this.httpRequestHandler = handler;
   }
 
   getRecoveryReport(): RecoveryReport | null {
@@ -144,7 +153,7 @@ export class DaemonLifecycle {
     deps.webSocketGateway.createServer();
 
     this.server = http.createServer((req, res) => {
-      deps.onHttpRequest(req, res);
+      this.httpRequestHandler?.(req, res);
     });
 
     // Upgrade 阶段仅校验 Origin；Token 校验移至连接后第一帧 AUTH

@@ -1,11 +1,9 @@
 import type http from "node:http";
-import fs from "node:fs";
 import type { IpcFrameType } from "../../src/lib/ipc/frames";
 import type { ContractOrchestrator } from "../pipeline/orchestrator";
 import {
   appendClientTrace,
   appendJourneyTurn,
-  newRequestId,
   readJourneyTurns,
 } from "../core/debug-log";
 import {
@@ -25,7 +23,7 @@ import {
 import { SupervisorBudgetLedger } from "../supervisor/budget";
 import { orchestrateJourney } from "../supervisor/journey/orchestrate";
 import { buildJourneyLiveIncidentContext } from "../../src/lib/journey/live-incident-context";
-import { findTarget, loadReleaseTargets } from "../release/targets-store";
+import { findTarget } from "../release/targets-store";
 import { listReleaseRecords } from "../release/release-manager";
 import { SupervisorSessionManager } from "../supervisor/session-manager";
 import { SUPERVISOR_SESSION_SCHEMA_VERSION } from "../supervisor/types";

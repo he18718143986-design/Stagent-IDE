@@ -10,6 +10,7 @@ import {
 } from "../supervisor/budget";
 import { EnrichError } from "../supervisor/enrich-openai";
 import type { SupervisorMessage } from "../supervisor/types";
+import { repoStatusFingerprint } from "../git/worktree-manager";
 
 export interface SupervisorDraftRouteHost {
   readonly repoRoot: string;
@@ -18,7 +19,6 @@ export interface SupervisorDraftRouteHost {
     | undefined;
   readJsonBody(req: http.IncomingMessage): Promise<unknown>;
   sendJson(res: http.ServerResponse, status: number, body: unknown): void;
-  repoStatusFingerprint(): string | null;
 }
 
 /**
@@ -126,7 +126,7 @@ export async function handleSupervisorDraftRoute(
     source: "ui",
   };
 
-  const before = host.repoStatusFingerprint();
+  const before = repoStatusFingerprint(host.repoRoot);
   try {
     const outcome = await generateContractDraft({
       repoRoot: host.repoRoot,
@@ -147,7 +147,7 @@ export async function handleSupervisorDraftRoute(
       return;
     }
 
-    const after = host.repoStatusFingerprint();
+    const after = repoStatusFingerprint(host.repoRoot);
     if (before !== null && after !== null && before !== after) {
       host.sendJson(res, 500, {
         error: "ZERO_TOOL_VIOLATION",

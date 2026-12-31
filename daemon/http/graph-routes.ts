@@ -1,5 +1,4 @@
 import type http from "node:http";
-import fs from "node:fs";
 import path from "node:path";
 import type { IpcFrameType } from "../../src/lib/ipc/frames";
 import type { SoftwareContract } from "../../src/lib/contract.schema";
