@@ -22,7 +22,6 @@ import type { RecoveryReport } from "./recovery/crash-recovery";
 import type { CompilerLoopStats } from "./supervisor/intent-compiler/host";
 import type { DeadlockResilience } from "./state/deadlock-resilience";
 import type { PresentationBroadcaster } from "./state/presentation-broadcaster";
-import { RequirementsStore } from "./supervisor/specs/requirements-store";
 import type { BaselineArchive } from "./baseline";
 import type { PreviewIdentityHeader } from "./supervisor/preview/types";
 import type {
@@ -48,11 +47,19 @@ import type { DaemonServices } from "./composition/daemon-services";
  * （orchestrator / deadlock / graphEngine 等）通过只读 getter 暴露。
  */
 export class DaemonFacade {
-  activeContracts: string[] = [];
-  /** TASK-S.5：需求规范快照（懒加载，避免无关启动路径创建 specs 目录） */
-  private requirementsStoreInstance: RequirementsStore | null = null;
-
   protected constructor(protected readonly services: DaemonServices) {}
+
+  /**
+   * Legacy mutable contract list. The runtime-state service owns the array;
+   * this getter/setter preserves the public facade's existing read/write shape.
+   */
+  get activeContracts(): string[] {
+    return this.services.runtimeState.activeContracts;
+  }
+
+  set activeContracts(value: string[]) {
+    this.services.runtimeState.activeContracts = value;
+  }
 
   get repoRoot(): string {
     return this.services.repoRoot;
@@ -474,13 +481,8 @@ export class DaemonFacade {
     return resolveSafeWorktreePath(this.services.repoRoot, contractId);
   }
 
-  get requirementsStore(): RequirementsStore {
-    if (this.requirementsStoreInstance === null) {
-      this.requirementsStoreInstance = new RequirementsStore(
-        this.services.repoRoot,
-      );
-    }
-    return this.requirementsStoreInstance;
+  get requirementsStore() {
+    return this.services.runtimeState.requirementsStore;
   }
 
   ensureBaselineScan(force = false): Promise<BaselineArchive> {

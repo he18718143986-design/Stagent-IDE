@@ -44,10 +44,12 @@ import {
 } from "../core/contract-mutex";
 import { getWorktreePath } from "../git/worktree-manager";
 import { ReleaseManager } from "../release/release-manager";
+import { DaemonRuntimeState } from "../state/daemon-runtime-state";
 
 export type DaemonBroadcastFn = <T>(type: IpcFrameType, payload?: T) => number;
 
 export interface DaemonServices {
+  runtimeState: DaemonRuntimeState;
   repoRoot: string;
   host: string;
   version: string;
@@ -94,6 +96,7 @@ export function createDaemonServices(
   options: DaemonServerOptions,
 ): DaemonServices {
   const repoRoot = path.resolve(options.repoRoot);
+  const runtimeState = new DaemonRuntimeState(repoRoot);
   const vaultRuntime = new VaultRuntime(repoRoot);
   const modelGatewayChild = new ModelGatewayChildService(
     repoRoot,
@@ -436,6 +439,7 @@ export function createDaemonServices(
   lifecycleRef = lifecycle;
 
   return {
+    runtimeState,
     repoRoot,
     host,
     version,
