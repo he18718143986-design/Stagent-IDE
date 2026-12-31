@@ -1,5 +1,6 @@
 import type http from "node:http";
 import type { DaemonFacade } from "../daemon-facade";
+import type { PickFolderResult } from "../desktop/macos-folder-picker";
 import { appendDaemonLog, newRequestId } from "../core/debug-log";
 import { isLocalHostAuthority, isLocalOrigin } from "../core/session-token";
 import {
@@ -61,23 +62,9 @@ import {
 import { handleProtectionRoutes } from "./protection-routes";
 import { handleChatRoutes } from "./chat-routes";
 
-type HttpRouteHost = Pick<
-  DaemonFacade,
-  | "activeContracts"
-  | "consolePublicDir"
-  | "getPresentationSnapshot"
-  | "host"
-  | "isAuthorized"
-  | "isMcpAuthorized"
-  | "isStopping"
-  | "mcpServer"
-  | "orchestrator"
-  | "port"
-  | "repoRoot"
-  | "sendJson"
-  | "stop"
-  | "version"
->;
+type HttpRouteHost = DaemonFacade & {
+  pickFolder(): PickFolderResult;
+};
 
 export async function handleHttpRequestRoute(
   host: HttpRouteHost,

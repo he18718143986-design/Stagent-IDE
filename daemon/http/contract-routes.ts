@@ -1,7 +1,7 @@
 import type http from "node:http";
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
-import type { StagentDaemon } from "../server";
+import type { DaemonFacade } from "../daemon-facade";
 import {
   assertDemoConfirmedForWrite,
   readDemoConfirm,
@@ -93,7 +93,7 @@ function resolveSchemeSnapshotForConfirmation(
 }
 
 export async function handleContractRoutes(
-  server: StagentDaemon,
+  server: DaemonFacade,
   req: http.IncomingMessage,
   res: http.ServerResponse,
   method: string,
