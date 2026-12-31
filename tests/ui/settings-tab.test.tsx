@@ -42,7 +42,7 @@ function renderSettings(over: Partial<Parameters<typeof SettingsTab>[0]> = {}) {
 
 beforeEach(() => {
   // TASK-CI.3：本文件发出的未桩接口，以离线失败应答（与哨兵行为一致）
-  stubOfflineFetch(["/api/vault", "/api/workers"]);
+  stubOfflineFetch(["/api/vault", "/api/workers", "/health"]);
 });
 
 describe("设置页：受控状态搬运后语义不变", () => {
