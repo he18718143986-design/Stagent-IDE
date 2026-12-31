@@ -313,7 +313,7 @@ import {
   toStateChangedPayload,
   type DaemonRuntimeSignals,
 } from "./state/presentation-projector";
-import { SessionSeqTracker } from "./state/session-seq";
+import { PresentationBroadcaster } from "./state/presentation-broadcaster";
 import type { SoftwareContract } from "../src/lib/contract.schema";
 import type { EvidenceBundle } from "../src/lib/evidence.schema";
 import { EvidenceWatcherService } from "./watcher/evidence-watcher-service";
@@ -543,8 +543,8 @@ export class StagentDaemon {
   private readonly evidenceWatchers: EvidenceWatcherService;
   /** TASK-D.3：五类死锁自愈看门狗（D-1~D-5） */
   readonly deadlock: DeadlockResilience;
-  /** TASK-C.12b：STATE_CHANGED 的 session_epoch + state_seq */
-  private readonly stateSeq = new SessionSeqTracker();
+  /** TASK-C.12b：STATE_CHANGED 投影、落盘与广播 */
+  private readonly presentation: PresentationBroadcaster;
   /** 已发起停止、尚在回收中的合同（投影层据此呈现 STOPPING） */
   readonly stoppingContracts: Set<string> = new Set();
   /**
@@ -826,6 +826,15 @@ export class StagentDaemon {
     setContractLockLeaseObserver(this.deadlock);
     // D-5：命令执行在 Gateway 内，需由编排层把看门狗透传进去
     this.orchestrator.setDeadlock(this.deadlock);
+    this.presentation = new PresentationBroadcaster({
+      repoRoot: this.repoRoot,
+      deadlock: this.deadlock,
+      stoppingContracts: this.stoppingContracts,
+      targetAdvancedContracts: this.targetAdvancedContracts,
+      isRealPreviewRunning: (contractId) =>
+        this.isRealPreviewRunning(contractId),
+      broadcast: (type, payload) => this.broadcast(type, payload),
+    });
   }
 
   /** 最近一次启动时的崩溃自愈报告（便于状态端点与测试观测） */
@@ -873,7 +882,7 @@ export class StagentDaemon {
       try {
         for (const contract of this.orchestrator.getStore().list()) {
           if (contract.lifecycle_state === "MERGED") {
-            this.publishPresentationState(contract);
+            this.presentation.publish(contract);
           }
         }
       } catch (err) {
@@ -1385,112 +1394,17 @@ export class StagentDaemon {
    * 客户端据此立即刷新，无需等待下一轮轮询 —— 状态机是推的，不是拉的。
    */
   emitContractUpdate(contract: SoftwareContract): number {
-    const sent = this.broadcast("CONTRACT_UPDATE", {
-      contract_id: contract.contract_id,
-      lifecycle_state: contract.lifecycle_state,
-      approval_status: contract.approval?.status,
-    });
-    // CONTRACT_UPDATE 是既有帧；STATE_CHANGED 才是"前端零逻辑"的权威帧
-    this.publishPresentationState(contract);
-    return sent;
-  }
-
-  /**
-   * TASK-D.3：投影 → 落盘 → 广播。
-   *
-   * 顺序不可颠倒：先落盘再广播，保证"前端收到状态"与"重连能读回"是同一份事实。
-   * 若当前信息不足以给出确定性展示态（projectContract 返回 null），
-   * 不广播也不落盘——宁可让界面停在上一帧，也不给用户一个错误的进度。
-   */
-  private publishPresentationState(
-    contract: SoftwareContract,
-    signals?: DaemonRuntimeSignals,
-  ): number {
-    const contractId = contract.contract_id;
-
-    if (contract.lifecycle_state === "PENDING_RESUME") {
-      this.deadlock.watchResume(contractId);
-    } else {
-      this.deadlock.unwatchResume(contractId);
-    }
-
-    const baseSignals: DaemonRuntimeSignals = signals ?? {
-      stopping_requested: this.stoppingContracts.has(contractId),
-      evidence: readLatestEvidenceSignal(this.repoRoot, contractId),
-      target_branch_ahead: this.targetAdvancedContracts.has(contractId),
-      real_preview_running: this.isRealPreviewRunning(contractId),
-    };
-    // TASK-P1.34：MERGED 一律在此统一注入权威归档信号（只读 audit-manifest），
-    // 覆盖默认组装与真机试玩启停两处显式组装；调用方显式给出时以调用方为准。
-    const record = projectContract(
-      contract,
-      contract.lifecycle_state === "MERGED" &&
-        baseSignals.archive_ok === undefined
-        ? {
-            ...baseSignals,
-            archive_ok: readArchiveSignal(this.repoRoot, contractId),
-          }
-        : baseSignals,
-    );
-    if (!record) return 0;
-
-    persistPresentation(this.repoRoot, record);
-    const seq = this.stateSeq.next();
-    const demo = readDemoConfirm(this.repoRoot);
-    return this.broadcast(
-      "STATE_CHANGED",
-      toStateChangedPayload(record, {
-        seq,
-        demo_confirmed: demo?.confirmed === true,
-        demo_mode: demo?.demo_mode ?? null,
-        // TASK-J.8：表外组合写 daemon.jsonl 告警（沿用 C.17 日志），不进前端载荷
-        on_journey_warning: (warning, input) =>
-          appendDaemonLog(this.repoRoot, {
-            level: "warn",
-            kind: "journey_stage",
-            contractId,
-            code: warning,
-            detail: {
-              delivery_state: input.delivery_state,
-              transient: input.transient,
-              lifecycle_state: input.lifecycle_state,
-              presentation_state: input.presentation_state,
-            },
-          }),
-      }),
-    );
+    return this.presentation.emitContractUpdate(contract);
   }
 
   /** 断线重连/重启后，从 `.stagent/state.json` 还原全部展示态 */
   replayPresentationState(ws: WebSocket): number {
-    const snapshot = loadPresentationSnapshot(this.repoRoot);
-    let sent = 0;
-    for (const record of Object.values(snapshot.contracts)) {
-      if (ws.readyState !== WebSocket.OPEN) break;
-      {
-        const seq = this.stateSeq.next();
-        const demo = readDemoConfirm(this.repoRoot);
-        ws.send(
-          JSON.stringify(
-            createFrame(
-              "STATE_CHANGED",
-              toStateChangedPayload(record, {
-                seq,
-                demo_confirmed: demo?.confirmed === true,
-                demo_mode: demo?.demo_mode ?? null,
-              }),
-            ),
-          ),
-        );
-      }
-      sent += 1;
-    }
-    return sent;
+    return this.presentation.replay(ws);
   }
 
   /** 供 `GET /api/state` 读取（也便于测试断言落盘结果） */
   getPresentationSnapshot(): ReturnType<typeof loadPresentationSnapshot> {
-    return loadPresentationSnapshot(this.repoRoot);
+    return this.presentation.snapshot();
   }
 
   /** 供测试/诊断：看门狗当前积压的条目 */
@@ -1745,7 +1659,7 @@ export class StagentDaemon {
       contract.lifecycle_state === "AUDITED" &&
       contract.approval.status === "APPROVED"
     ) {
-      this.publishPresentationState(contract, {
+      this.presentation.publish(contract, {
         stopping_requested: this.stoppingContracts.has(contractId),
         evidence: readLatestEvidenceSignal(this.repoRoot, contractId),
         target_branch_ahead: this.targetAdvancedContracts.has(contractId),
@@ -1818,7 +1732,7 @@ export class StagentDaemon {
     }
     const contract = this.orchestrator.getStore().get(id);
     if (contract) {
-      this.publishPresentationState(contract, {
+      this.presentation.publish(contract, {
         stopping_requested: this.stoppingContracts.has(id),
         evidence: readLatestEvidenceSignal(this.repoRoot, id),
         target_branch_ahead: this.targetAdvancedContracts.has(id),
