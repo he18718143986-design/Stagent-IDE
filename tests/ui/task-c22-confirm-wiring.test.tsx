@@ -304,7 +304,7 @@ describe("T-UI-3 右栏锁定可见可验", () => {
       firstTokenMs: null,
       selectSession: async () => {},
       newSession: async () => {},
-      send: async () => {},
+      send: async () => true,
       stop: async () => {},
       refresh: async () => {},
     };
