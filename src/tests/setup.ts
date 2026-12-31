@@ -77,6 +77,13 @@ if (hasDom) {
     );
   });
 
+  // jsdom 未实现 scrollIntoView；AgentChatPane 等组件挂载后会滚动到底部
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    writable: true,
+    value: () => {},
+  });
+
   Object.defineProperty(window, "scrollTo", {
     writable: true,
     value: () => {},
