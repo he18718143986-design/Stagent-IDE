@@ -6,6 +6,7 @@ on:
     paths:
       - "tests/integration/p1-51b-model-gateway-ipc-linux.test.ts"
       - ".github/workflows/p1-51b-gateway-ipc.yml"
+      - "daemon/**"
   workflow_dispatch:
 
 permissions:
