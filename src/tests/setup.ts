@@ -9,7 +9,7 @@
  * 表现为 `Timeout waiting for worker to respond`。因此 setup 必须对无 DOM 环境安全。
  */
 import "@testing-library/jest-dom/vitest";
-import { afterEach, vi } from "vitest";
+import { afterEach, beforeEach, vi } from "vitest";
 
 const hasDom = typeof window !== "undefined";
 
@@ -81,6 +81,20 @@ if (hasDom) {
   if (typeof Element.prototype.scrollIntoView !== "function") {
     Element.prototype.scrollIntoView = () => {};
   }
+
+  /**
+   * 桌面视口基线：jsdom 默认 innerWidth=1024，恰好落在 FE-018 窄屏断点上
+   * （<1180 收右栏），UI 用例描述的都是桌面三栏形态。每个用例前复位到桌面宽度，
+   * 需要窄屏的用例自行改 innerWidth 并派发 resize。
+   */
+  const DESKTOP_VIEWPORT_WIDTH = 1440;
+  beforeEach(() => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: DESKTOP_VIEWPORT_WIDTH,
+    });
+  });
 
   Object.defineProperty(window, "scrollTo", {
     writable: true,

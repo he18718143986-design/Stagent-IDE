@@ -123,6 +123,21 @@ console.error("fixture-stderr-tail: not listening on purpose");
 setInterval(() => {}, 60_000);
 `;
 
+/**
+ * 满载并发下 fixture 子进程可能在 waitReady 的 3s 窗口结束后才写出 stderr，
+ * 断言 stderr 尾部前先等子进程真正写出（与「是否判为 ready」无关，只消除启动时序竞态）。
+ */
+async function waitForStderr(
+  getStderr: () => string,
+  needle: string,
+  timeoutMs = 15_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!getStderr().includes(needle) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
 afterEach(async () => {
   while (running.length > 0) {
     const h = running.pop();
@@ -395,6 +410,7 @@ describe("app-preview-runner（TASK-L.5）", () => {
       });
       running.push(handle);
 
+      await waitForStderr(() => handle.stderr(), "fixture-stderr-tail");
       const ready = await waitReady(port, {
         intervalMs: 200,
         timeoutMs: 3_000,
@@ -430,6 +446,7 @@ describe("app-preview-runner（TASK-L.5）", () => {
         });
         running.push(handle);
 
+        await waitForStderr(() => handle.stderr(), "fixture-stderr-tail");
         const ready = await waitReady(port, {
           intervalMs: 200,
           timeoutMs: 3_000,

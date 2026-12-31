@@ -41,7 +41,7 @@ describe("TASK-C.9a 三态单一主 CTA（UI）", () => {
     );
     expect(screen.getByTestId("command-surface")).toHaveAttribute(
       "data-primary-cta",
-      "chat-relaunch-with-token",
+      "chat-reopen-command",
     );
     expect(screen.getByTestId("welcome-pane")).toHaveAttribute(
       "data-welcome-variant",
@@ -49,7 +49,7 @@ describe("TASK-C.9a 三态单一主 CTA（UI）", () => {
     );
     expect(screen.queryByText("打开文件")).toBeNull();
     expect(screen.queryByText("或者直接说需求")).toBeNull();
-    expect(screen.getByTestId("chat-relaunch-with-token")).toHaveAttribute(
+    expect(screen.getByTestId("chat-reopen-command")).toHaveAttribute(
       "data-primary-cta",
       "true",
     );

@@ -875,15 +875,17 @@ describe("TASK-L.6 黄金切片 E2E（一句需求 → 合入）", () => {
     );
     expect(previewStart.status).toBe(200);
     expect(previewStart.body.stub).not.toBe(true);
+    // W8a / D6：宿主机执行兜底已移除，未获批隔离预览容器宿主（W8b）前必须 fail closed：
+    // 不得回落成占位页，也不得在宿主机上起进程给出可访问 URL。
+    // W8b 落地后恢复为：URL 指向 127.0.0.1，页面含 REAL_APP_MARKER 且不含 STUB_PREVIEW_BADGE。
+    void REAL_APP_MARKER;
+    void STUB_PREVIEW_BADGE;
     const previewUrl =
       previewStart.body.url ?? previewStart.body.preview_url ?? "";
-    expect(previewUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+/);
-
-    const page = await fetch(previewUrl, { headers: { connection: "close" } });
-    expect(page.status).toBe(200);
-    const pageText = await page.text();
-    expect(pageText).toContain(REAL_APP_MARKER);
-    expect(pageText).not.toContain(STUB_PREVIEW_BADGE);
+    expect(previewUrl).toBe("");
+    expect(previewStart.body.plain_summary ?? "").toContain(
+      "E_PREVIEW_CONTAINER_BLOCKED",
+    );
 
     await call("POST", "/api/preview/real/stop", {
       contract_id: contractId,

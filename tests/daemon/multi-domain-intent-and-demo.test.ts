@@ -538,8 +538,9 @@ describe("Daemon 多领域端到端路由集成", () => {
 
     daemon = createDaemon({
       repoRoot: repo,
-      startPort: 3670,
-      endPort: 3685,
+      // 3670–3685 与 pick-folder / contract-api 重叠（test-port-map），改到空闲段
+      startPort: 3876,
+      endPort: 3891,
       enableCrashRecovery: false,
     });
     const info = await daemon.start();

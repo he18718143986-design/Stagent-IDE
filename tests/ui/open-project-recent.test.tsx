@@ -184,21 +184,8 @@ describe("TASK-D.1c / C.8c OpenProjectEntry", () => {
     expect(String(openCall?.[1]?.body)).toContain("/tmp/pasted-proj");
   });
 
-  it("C.8c：无 token 时给一键重开，不锁死", async () => {
+  it("C.8c：无 token 时不给一键重开，改给可复制的终端命令，不锁死", async () => {
     sessionStorage.removeItem("stagent.sessionToken");
-    fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          path: "/tmp/x",
-          port: 3005,
-          reused: true,
-          sameOrigin: true,
-          uiUrl: "http://127.0.0.1:3005",
-          launchUrl: "http://127.0.0.1:3005/#token=relaunch1",
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      ),
-    );
     const assign = vi.fn();
     vi.stubGlobal("location", {
       ...window.location,
@@ -207,20 +194,17 @@ describe("TASK-D.1c / C.8c OpenProjectEntry", () => {
 
     render(<OpenProjectEntry repoName="x" repoPath="/tmp/x" />);
     fireEvent.click(screen.getByTestId("open-project"));
-    expect(screen.getByTestId("relaunch-with-token")).toBeInTheDocument();
+    // 无钥匙一键重开已因凭据安全停用：没有重开按钮，也不打 /api/session/relaunch
+    expect(screen.queryByTestId("relaunch-with-token")).toBeNull();
+    const relaunch = screen.getByTestId("open-project-relaunch");
+    expect(relaunch).toHaveTextContent("已停用无钥匙一键重开");
+    expect(screen.getByTestId("copy-reopen-command")).toBeEnabled();
     expect(screen.getByTestId("paste-path-input")).toBeDisabled();
-    fireEvent.click(screen.getByTestId("relaunch-with-token"));
-    await waitFor(() => {
-      expect(assign).toHaveBeenCalledWith(
-        "http://127.0.0.1:3005/#token=relaunch1",
-      );
-    });
-    expect(String(fetchMock.mock.calls[0]?.[0])).toContain(
-      "/api/session/relaunch",
-    );
-    // 请求不得带 Authorization（无钥匙）
-    const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
-    const headers = init?.headers as Record<string, string> | undefined;
-    expect(headers?.authorization ?? headers?.Authorization).toBeUndefined();
+    expect(
+      fetchMock.mock.calls.some((c) =>
+        String(c[0]).includes("/api/session/relaunch"),
+      ),
+    ).toBe(false);
+    expect(assign).not.toHaveBeenCalled();
   });
 });

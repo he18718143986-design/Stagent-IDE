@@ -311,8 +311,9 @@ describe("W4 merge integrity, two-phase nonce, recovery, and strict blocked prev
   it("startRealPlaytest strictly blocks stub and missing-worktree requests with E_PREVIEW_CONTAINER_BLOCKED", async () => {
     const daemon = createDaemon({
       repoRoot: repo,
-      startPort: 4881,
-      endPort: 4890,
+      // 4881–4890 与 p1-10-persistence-production-wiring 重叠（test-port-map），改到空闲段
+      startPort: 4800,
+      endPort: 4809,
     });
     const stubRes = await daemon.startRealPlaytest({
       contractId: "c-w4-stub",
