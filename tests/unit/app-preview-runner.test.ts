@@ -18,7 +18,11 @@ import {
   type AppPreviewHandle,
 } from "../../daemon/supervisor/preview/app-runner";
 import { findAvailablePort } from "../../daemon/core/port-finder";
-import { REAL_PREVIEW_PORT_RANGE } from "../../daemon/supervisor/preview/types";
+import {
+  E_PREVIEW_CONTAINER_BLOCKED,
+  REAL_PREVIEW_PORT_RANGE,
+} from "../../daemon/supervisor/preview/types";
+import { createLocalPreviewContainerHost } from "../helpers/local-preview-container-host";
 
 /**
  * TASK-L.5：真实预览 runner 单测。
@@ -349,6 +353,7 @@ describe("app-preview-runner（TASK-L.5）", () => {
         worktreeDir: dir,
         port,
         command: nodeServerCommand(dir),
+        containerHost: createLocalPreviewContainerHost(),
       });
       running.push(handle);
 
@@ -386,6 +391,7 @@ describe("app-preview-runner（TASK-L.5）", () => {
         worktreeDir: dir,
         port,
         command: nodeServerCommand(dir),
+        containerHost: createLocalPreviewContainerHost(),
       });
       running.push(handle);
 
@@ -420,6 +426,7 @@ describe("app-preview-runner（TASK-L.5）", () => {
           worktreeDir: dir,
           port,
           command: nodeServerCommand(dir),
+          containerHost: createLocalPreviewContainerHost(),
         });
         running.push(handle);
 
@@ -453,6 +460,7 @@ describe("app-preview-runner（TASK-L.5）", () => {
         worktreeDir: dir,
         port,
         command: nodeServerCommand(dir),
+        containerHost: createLocalPreviewContainerHost(),
       });
       const ready = await waitReady(port, {
         timeoutMs: 30_000,
@@ -485,6 +493,34 @@ describe("app-preview-runner（TASK-L.5）", () => {
         });
       });
     }, 40_000);
+
+    it("没有容器宿主时 fail closed，不回退到宿主机执行（D6）", async () => {
+      const dir = newRepo();
+      writePkg(dir, { dev: "node server.cjs" }, HANGING_SERVER);
+      await expect(
+        startAppPreview({
+          worktreeDir: dir,
+          port: 4200,
+          command: nodeServerCommand(dir),
+        }),
+      ).rejects.toThrow(E_PREVIEW_CONTAINER_BLOCKED);
+    });
+
+    it("容器宿主的镜像不是不可变 @sha256 摘要时同样阻断", async () => {
+      const dir = newRepo();
+      writePkg(dir, { dev: "node server.cjs" }, HANGING_SERVER);
+      await expect(
+        startAppPreview({
+          worktreeDir: dir,
+          port: 4200,
+          command: nodeServerCommand(dir),
+          containerHost: {
+            ...createLocalPreviewContainerHost(),
+            approvedImageDigest: "stagent/test-preview:latest",
+          },
+        }),
+      ).rejects.toThrow(E_PREVIEW_CONTAINER_BLOCKED);
+    });
 
     it("无脚本时 startAppPreview 抛出白话错误", async () => {
       const dir = newRepo();
