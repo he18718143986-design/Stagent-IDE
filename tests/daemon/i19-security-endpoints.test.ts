@@ -22,12 +22,13 @@ describe("I-19 (AUD-SEC-01 / AUD-SEC-02 / CORS / I-01 HTTP boundary)", () => {
 
   beforeEach(async () => {
     repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), "stagent-i19-sec-"));
+    const portSlot = bootIndex++ % 10;
+    const startPort = I19_TEST_PORT_RESERVATION.startPort + portSlot * 10;
+    const endPort = startPort + 9;
     daemon = createDaemon({
       repoRoot,
-      startPort:
-        I19_TEST_PORT_RESERVATION.startPort + (bootIndex % 10) * 10,
-      endPort:
-        I19_TEST_PORT_RESERVATION.startPort + (bootIndex++ % 10) * 10 + 9,
+      startPort,
+      endPort,
       host: "127.0.0.1",
       version: "0.1.0-test",
       enableCrashRecovery: false,

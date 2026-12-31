@@ -544,15 +544,15 @@ describe("Daemon 多领域端到端路由集成", () => {
     git(repo, ["add", "."]);
     git(repo, ["commit", "-q", "-m", "init"]);
 
+    const portSlot = bootIndex++ % 2;
+    const startPort =
+      MULTI_DOMAIN_TEST_PORT_RESERVATION.startPort + portSlot * 8;
+    const endPort = startPort + 7;
     daemon = createDaemon({
       repoRoot: repo,
       // 3670–3685 与 pick-folder / contract-api 重叠（test-port-map），改到空闲段
-      startPort:
-        MULTI_DOMAIN_TEST_PORT_RESERVATION.startPort + (bootIndex % 2) * 8,
-      endPort:
-        MULTI_DOMAIN_TEST_PORT_RESERVATION.startPort +
-        (bootIndex++ % 2) * 8 +
-        7,
+      startPort,
+      endPort,
       enableCrashRecovery: false,
     });
     const info = await daemon.start();
