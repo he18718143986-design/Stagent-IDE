@@ -366,6 +366,7 @@ import {
 } from "./state/presentation-projector";
 import { PresentationBroadcaster } from "./state/presentation-broadcaster";
 import { PersistenceHealingService } from "./lifecycle/persistence-healing";
+import { DaemonLifecycle } from "./lifecycle/daemon-lifecycle";
 import type { SoftwareContract } from "../src/lib/contract.schema";
 import type { EvidenceBundle } from "../src/lib/evidence.schema";
 import { EvidenceWatcherService } from "./watcher/evidence-watcher-service";
@@ -505,25 +506,15 @@ export class StagentDaemon {
   readonly connectionWindowMs: number;
   readonly maxClients: number;
 
-  private server: http.Server | null = null;
   private readonly webSocketGateway: WebSocketGateway;
   readonly mcpServer: McpHttpServer;
-  private sessionToken: string | null = null;
-  /** TASK-W.8：受限 MCP Token（仅允许访问 /api/mcp，供 Worker 最小权限通信） */
-  private mcpToken: string | null = null;
   /** TASK-D.1b：安装包 dist/public（同源控制台）；缺失则为 null，不托管 */
   readonly consolePublicDir: string | null;
 
-  /** TASK-P1.10：持久化定时 GC（unref；stop() 清理） */
-  private persistenceGcTimer: NodeJS.Timeout | null = null;
   private readonly persistenceGcIntervalMs: number;
   private readonly persistenceHealing: PersistenceHealingService;
-  private currentPort: number | null = null;
-  private running: boolean = false;
-  private stopping: boolean = false;
   activeContracts: string[] = [];
-  private signalCleanupFn: (() => void) | null = null;
-  private lastRecoveryReport: RecoveryReport | null = null;
+  private readonly lifecycle: DaemonLifecycle;
   readonly orchestrator: ContractOrchestrator;
   /**
    * TASK-W.7：受控 Worker 注册表句柄。
@@ -556,7 +547,6 @@ export class StagentDaemon {
   readonly targetAdvancedContracts: Set<string> = new Set();
   /** TASK-S.6b / L.5 / C.11b：真机预览与隔离 Demo 预览 */
   readonly previews: PreviewService;
-  private stopSweepFn: (() => void) | null = null;
   /** TASK-C.14：打开即扫的渐进基线 */
   readonly baseline: BaselineService;
   /** TASK-J.10：意图编译器宿主（用户消息 → 方案补丁 CAS） */
@@ -596,12 +586,11 @@ export class StagentDaemon {
       maxConnectionsPerWindow: this.maxConnectionsPerWindow,
       connectionWindowMs: this.connectionWindowMs,
       maxClients: this.maxClients,
-      getSessionToken: () => this.sessionToken,
+      getSessionToken: () => this.getSessionToken(),
       onAuthenticated: (ws) => {
         this.replayPresentationState(ws);
       },
     });
-    this.mcpToken = randomBytes(32).toString("hex");
     this.mcpServer = new McpHttpServer({
       gateway: () => this.orchestrator.getActiveGateway() ?? undefined,
       isAuthorized: (req) => this.isMcpAuthorized(req),
@@ -852,11 +841,37 @@ export class StagentDaemon {
       publishPresentationState: (contract) =>
         this.presentation.publish(contract),
     });
+    this.lifecycle = new DaemonLifecycle({
+      repoRoot: this.repoRoot,
+      host: this.host,
+      version: this.version,
+      startPort: this.startPort,
+      endPort: this.endPort,
+      autoShutdownSignals: this.autoShutdownSignals,
+      enableCrashRecovery: this.enableCrashRecovery,
+      persistenceGcIntervalMs: this.persistenceGcIntervalMs,
+      webSocketGateway: this.webSocketGateway,
+      previews: this.previews,
+      vaultRuntime: this.vaultRuntime,
+      modelGatewayChild: this.modelGatewayChild,
+      persistenceHealing: this.persistenceHealing,
+      evidenceWatchers: this.evidenceWatchers,
+      intentCompiler: this.intentCompiler,
+      chat: this.chat,
+      baseline: this.baseline,
+      deadlock: this.deadlock,
+      onHttpRequest: (req, res) => {
+        void handleHttpRequestRoute(this, req, res);
+      },
+      stopReleaseWatches: () => {
+        this.releaseManager?.stopAllWatches();
+      },
+    });
   }
 
   /** 最近一次启动时的崩溃自愈报告（便于状态端点与测试观测） */
   getRecoveryReport(): RecoveryReport | null {
-    return this.lastRecoveryReport;
+    return this.lifecycle.getRecoveryReport();
   }
 
   /** TASK-P1.10：最近一次持久化自愈/GC 报告（启动或定时），只读观测 */
@@ -865,11 +880,11 @@ export class StagentDaemon {
   }
 
   get isRunning(): boolean {
-    return this.running;
+    return this.lifecycle.isRunning;
   }
 
   get port(): number | null {
-    return this.currentPort;
+    return this.lifecycle.port;
   }
 
   get pid(): number {
@@ -877,7 +892,7 @@ export class StagentDaemon {
   }
 
   get isStopping(): boolean {
-    return this.stopping;
+    return this.lifecycle.isStopping;
   }
 
   /**
@@ -887,162 +902,7 @@ export class StagentDaemon {
    * 3. Starts HTTP listener with health check and graceful shutdown endpoints
    */
   async start(): Promise<{ port: number; pid: number }> {
-    if (this.running) {
-      throw new Error(
-        `Stagent daemon is already running on port ${this.currentPort}`,
-      );
-    }
-
-    const port = await findAvailablePort({
-      startPort: this.startPort,
-      endPort: this.endPort,
-      host: this.host,
-    });
-
-    await acquirePidLock(this.repoRoot, port, {
-      version: this.version,
-    });
-
-    // 规范 TASK-A.6 PASS-1：取得 PID 锁后自动扫描并自愈悬空合同
-    if (this.enableCrashRecovery) {
-      try {
-        this.lastRecoveryReport = await recoverDaemonState({
-          repoRoot: this.repoRoot,
-        });
-      } catch (err) {
-        // 自愈失败不得阻止 Daemon 启动；错误在报告中留痕
-        this.lastRecoveryReport = {
-          scannedContracts: 0,
-          scannedEvidence: 0,
-          records: [],
-          orphanWorktrees: [],
-          pruned: false,
-          errors: [(err as Error).message],
-          cleanedLocks: [],
-          retainedLocks: [],
-        };
-      }
-      // TASK-P1.10（GAP-P19-02）：同一启动恢复点接入归档 Outbox 自愈与 Nonce/Outbox GC；
-      // 内部逐步隔离，此处再兜一层，确保任何异常都不阻止启动
-      try {
-        this.persistenceHealing.run("startup");
-      } catch (err) {
-        this.persistenceHealing.recordStartupFailure(err);
-      }
-    }
-
-    // 规范 TASK-D.1 PASS-2：单次随机会话 Token，独立于 PID 文件
-    this.sessionToken = createSessionToken(this.repoRoot);
-    this.mcpToken = randomBytes(32).toString("hex");
-
-    // TASK-L.14：启动时挂载凭据保险库
-    await this.vaultRuntime.initializeForStart();
-
-    this.webSocketGateway.createServer();
-
-    this.server = http.createServer((req, res) => {
-      void handleHttpRequestRoute(this, req, res);
-    });
-
-    // Upgrade 阶段仅校验 Origin；Token 校验移至连接后第一帧 AUTH
-    // （浏览器 WebSocket API 无法设置 Authorization 头，query 传 Token 会泄漏进日志）
-    this.server.on("upgrade", (req, socket, head) => {
-      this.webSocketGateway.handleUpgrade(
-        req,
-        socket as import("node:net").Socket,
-        head,
-      );
-    });
-
-    await new Promise<void>((resolve, reject) => {
-      if (!this.server) {
-        reject(new Error("Server instance missing"));
-        return;
-      }
-
-      this.server.once("error", (err) => {
-        reject(err);
-      });
-
-      this.server.listen(
-        {
-          port,
-          host: this.host,
-        },
-        () => {
-          resolve();
-        },
-      );
-    });
-
-    this.currentPort = port;
-    this.running = true;
-    this.stopping = false;
-    // TASK-D.3：1s 粒度的死锁扫描；判据最小为 15s，无需更高精度
-    this.stopSweepFn = this.deadlock.startAutoSweep(1_000);
-    // TASK-C.14b：打开即自动扫（零弹窗；失败不挡启动）
-    void this.ensureBaselineScan().catch(() => undefined);
-
-    this.webSocketGateway.startHeartbeat();
-
-    // TASK-P1.10：持久化定时 GC（unref，不阻止进程退出；stop() 清理）
-    if (this.enableCrashRecovery && this.persistenceGcIntervalMs > 0) {
-      this.persistenceGcTimer = setInterval(() => {
-        try {
-          this.persistenceHealing.run("interval");
-        } catch {
-          /* 定时 GC 尽力而为 */
-        }
-      }, this.persistenceGcIntervalMs);
-      this.persistenceGcTimer.unref?.();
-    }
-
-    if (this.autoShutdownSignals) {
-      this.installSignalHandlers();
-    }
-
-    // TASK-P1.67：opt-in 时拉起网关独立子进程；失败则回滚 HTTP 并 fail-closed。
-    if (this.modelGatewayChild.wiring) {
-      try {
-        await this.modelGatewayChild.start();
-      } catch (err) {
-        try {
-          await this.modelGatewayChild.stop();
-        } catch {
-          /* best-effort */
-        }
-        try {
-          if (this.server) {
-            await new Promise<void>((resolve) => {
-              this.server?.close(() => resolve());
-            });
-            this.server = null;
-          }
-        } catch {
-          /* best-effort */
-        }
-        this.webSocketGateway.rollbackAfterStartFailure();
-        if (this.persistenceGcTimer) {
-          clearInterval(this.persistenceGcTimer);
-          this.persistenceGcTimer = null;
-        }
-        this.stopSweepFn?.();
-        this.stopSweepFn = null;
-        if (this.signalCleanupFn) {
-          this.signalCleanupFn();
-          this.signalCleanupFn = null;
-        }
-        clearSessionToken(this.repoRoot);
-        this.sessionToken = null;
-        await releasePidLock(this.repoRoot);
-        this.running = false;
-        this.stopping = false;
-        this.currentPort = null;
-        throw err;
-      }
-    }
-
-    return { port, pid: process.pid };
+    return this.lifecycle.start();
   }
 
   /**
@@ -1052,63 +912,12 @@ export class StagentDaemon {
    * 3. Cleans up OS signal handlers
    */
   async stop(): Promise<void> {
-    // TASK-L.14：卸下进程级保险库
-    this.vaultRuntime.clear();
-    if (!this.running || this.stopping) {
-      return;
-    }
-    this.stopping = true;
-    // TASK-D.3：停机时先撤掉扫描，避免看门狗在关闭过程中触发新的流转
-    this.stopSweepFn?.();
-    this.stopSweepFn = null;
-
-    // TASK-P1.67：先回收网关子进程（SIGTERM→超时 SIGKILL），再关 HTTP。
-    await this.modelGatewayChild.stop();
-
-    // TASK-L.5 / S.6b：回收应用预览进程组 + 真机预览服务
-    await this.previews.stopAll();
-
-    if (this.signalCleanupFn) {
-      this.signalCleanupFn();
-      this.signalCleanupFn = null;
-    }
-
-    this.webSocketGateway.stopHeartbeat();
-    if (this.persistenceGcTimer) {
-      clearInterval(this.persistenceGcTimer);
-      this.persistenceGcTimer = null;
-    }
-
-    await this.evidenceWatchers.stopAllEvidenceWatchers();
-    this.intentCompiler.dispose();
-    await this.chat.shutdown();
-
-    this.webSocketGateway.closeAll();
-    clearSessionToken(this.repoRoot);
-    this.sessionToken = null;
-    this.mcpToken = null;
-    // TASK-L.16：停掉 LIVE 探活定时器
-    this.releaseManager?.stopAllWatches();
-
-    if (this.server) {
-      await new Promise<void>((resolve) => {
-        this.server?.close(() => {
-          resolve();
-        });
-      });
-      this.server = null;
-    }
-
-    await releasePidLock(this.repoRoot);
-
-    this.running = false;
-    this.stopping = false;
-    this.currentPort = null;
+    return this.lifecycle.stop();
   }
 
   /** 供 CLI / 测试读取本次会话 Token（服务端内存值） */
   getSessionToken(): string | null {
-    return this.sessionToken;
+    return this.lifecycle.getSessionToken();
   }
 
   /** TASK-P1.67：网关子进程状态（未接线时为 null）。 */
@@ -1151,7 +960,7 @@ export class StagentDaemon {
 
   /** TASK-W.8：供 Worker / 测试读取受限 MCP Token（仅允许访问 /api/mcp 端点） */
   getMcpToken(): string | null {
-    return this.mcpToken;
+    return this.lifecycle.getMcpToken();
   }
 
   /** TASK-W.8：动态更新/设置受管 MCP 端点绑定的 Gateway */
@@ -1166,7 +975,7 @@ export class StagentDaemon {
     return new ClaudeCodeAdapter({
       role: "worker",
       mcpPort: () => this.port ?? undefined,
-      authToken: () => this.mcpToken ?? undefined,
+      authToken: () => this.getMcpToken() ?? undefined,
       ...options,
     });
   }
@@ -1314,12 +1123,16 @@ export class StagentDaemon {
   }
 
   isAuthorized(req: http.IncomingMessage): boolean {
-    return isAuthorizedRequest(req, this.sessionToken);
+    return isAuthorizedRequest(req, this.getSessionToken());
   }
 
   /** TASK-W.8 / TASK-P1.11：受管 MCP 端点专用鉴权（mcpToken 或主 sessionToken）。 */
   isMcpAuthorized(req: http.IncomingMessage): boolean {
-    return isMcpAuthorizedRequest(req, this.mcpToken, this.sessionToken);
+    return isMcpAuthorizedRequest(
+      req,
+      this.getMcpToken(),
+      this.getSessionToken(),
+    );
   }
 
   readJsonBody(req: http.IncomingMessage): Promise<unknown> {
@@ -1412,22 +1225,6 @@ export class StagentDaemon {
    * POST /api/baseline/scan      —— 强制重扫
    * POST /api/baseline/accept    —— 「认可此基线作为后续参考」（≠授权施工）
    */
-
-  private installSignalHandlers(): void {
-    const handleSignal = () => {
-      this.stop().finally(() => {
-        process.exit(0);
-      });
-    };
-
-    process.once("SIGINT", handleSignal);
-    process.once("SIGTERM", handleSignal);
-
-    this.signalCleanupFn = () => {
-      process.removeListener("SIGINT", handleSignal);
-      process.removeListener("SIGTERM", handleSignal);
-    };
-  }
 
 }
 
