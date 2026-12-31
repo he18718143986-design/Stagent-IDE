@@ -30,7 +30,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { WebSocketServer, WebSocket } from "ws";
+import { WebSocket } from "ws";
+import { WebSocketGateway } from "./ws/websocket-gateway";
 import { findAvailablePort, PortFinderOptions } from "./core/port-finder";
 import {
   acquirePidLock,
@@ -512,8 +513,7 @@ export class StagentDaemon {
   readonly maxClients: number;
 
   private server: http.Server | null = null;
-  private wss: WebSocketServer | null = null;
-  private clients: Set<WebSocket> = new Set();
+  private readonly webSocketGateway: WebSocketGateway;
   readonly mcpServer: McpHttpServer;
   private sessionToken: string | null = null;
   /** TASK-W.8：受限 MCP Token（仅允许访问 /api/mcp，供 Worker 最小权限通信） */
@@ -521,14 +521,11 @@ export class StagentDaemon {
   /** TASK-D.1b：安装包 dist/public（同源控制台）；缺失则为 null，不托管 */
   private readonly consolePublicDir: string | null;
 
-  private heartbeatTimer: NodeJS.Timeout | null = null;
   /** TASK-P1.10：持久化定时 GC（unref；stop() 清理） */
   private persistenceGcTimer: NodeJS.Timeout | null = null;
   private readonly persistenceGcIntervalMs: number;
   private lastPersistenceRecoveryReport: PersistenceRecoveryReport | null =
     null;
-  /** 单 IP 新建连接的时间戳滑窗（速率限制） */
-  private connectionWindows: Map<string, number[]> = new Map();
   private currentPort: number | null = null;
   private running: boolean = false;
   private stopping: boolean = false;
@@ -620,6 +617,16 @@ export class StagentDaemon {
     this.maxConnectionsPerWindow = options.maxConnectionsPerWindow ?? 30;
     this.connectionWindowMs = options.connectionWindowMs ?? 10_000;
     this.maxClients = options.maxClients ?? 64;
+    this.webSocketGateway = new WebSocketGateway({
+      authTimeoutMs: this.authTimeoutMs,
+      maxConnectionsPerWindow: this.maxConnectionsPerWindow,
+      connectionWindowMs: this.connectionWindowMs,
+      maxClients: this.maxClients,
+      getSessionToken: () => this.sessionToken,
+      onAuthenticated: (ws) => {
+        this.replayPresentationState(ws);
+      },
+    });
     this.mcpToken = randomBytes(32).toString("hex");
     this.mcpServer = new McpHttpServer({
       gateway: () => this.orchestrator.getActiveGateway() ?? undefined,
@@ -1009,14 +1016,7 @@ export class StagentDaemon {
       }
     }
 
-    // 规范 TASK-D.1 G-12：单连接帧大小硬上限 2MB（ws 超限自动以 1009 关闭）
-    this.wss = new WebSocketServer({
-      noServer: true,
-      maxPayload: MAX_FRAME_BYTES,
-    });
-    this.wss.on("connection", (ws) => {
-      this.handleConnection(ws);
-    });
+    this.webSocketGateway.createServer();
 
     this.server = http.createServer((req, res) => {
       this.handleHttpRequest(req, res);
@@ -1025,7 +1025,11 @@ export class StagentDaemon {
     // Upgrade 阶段仅校验 Origin；Token 校验移至连接后第一帧 AUTH
     // （浏览器 WebSocket API 无法设置 Authorization 头，query 传 Token 会泄漏进日志）
     this.server.on("upgrade", (req, socket, head) => {
-      this.handleUpgrade(req, socket as import("node:net").Socket, head);
+      this.webSocketGateway.handleUpgrade(
+        req,
+        socket as import("node:net").Socket,
+        head,
+      );
     });
 
     await new Promise<void>((resolve, reject) => {
@@ -1057,16 +1061,7 @@ export class StagentDaemon {
     // TASK-C.14b：打开即自动扫（零弹窗；失败不挡启动）
     void this.ensureBaselineScan().catch(() => undefined);
 
-    // 服务端心跳守护：超过 30s 无任何帧的客户端强制断开
-    this.heartbeatTimer = setInterval(() => {
-      for (const client of this.clients) {
-        const lastSeen = (client as WebSocket & { lastSeen?: number }).lastSeen;
-        if (lastSeen && Date.now() - lastSeen > 30_000) {
-          client.terminate();
-        }
-      }
-    }, 15_000);
-    this.heartbeatTimer.unref?.();
+    this.webSocketGateway.startHeartbeat();
 
     // TASK-P1.10：持久化定时 GC（unref，不阻止进程退出；stop() 清理）
     if (this.enableCrashRecovery && this.persistenceGcIntervalMs > 0) {
@@ -1104,12 +1099,7 @@ export class StagentDaemon {
         } catch {
           /* best-effort */
         }
-        this.wss?.close();
-        this.wss = null;
-        if (this.heartbeatTimer) {
-          clearInterval(this.heartbeatTimer);
-          this.heartbeatTimer = null;
-        }
+        this.webSocketGateway.rollbackAfterStartFailure();
         if (this.persistenceGcTimer) {
           clearInterval(this.persistenceGcTimer);
           this.persistenceGcTimer = null;
@@ -1177,10 +1167,7 @@ export class StagentDaemon {
       this.signalCleanupFn = null;
     }
 
-    if (this.heartbeatTimer) {
-      clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = null;
-    }
+    this.webSocketGateway.stopHeartbeat();
     if (this.persistenceGcTimer) {
       clearInterval(this.persistenceGcTimer);
       this.persistenceGcTimer = null;
@@ -1193,17 +1180,7 @@ export class StagentDaemon {
     }
     await this.chat.shutdown();
 
-    for (const client of this.clients) {
-      try {
-        client.close(1001, "daemon stopping");
-      } catch {
-        client.terminate();
-      }
-    }
-    this.clients.clear();
-    this.connectionWindows.clear();
-    this.wss?.close();
-    this.wss = null;
+    this.webSocketGateway.closeAll();
     clearSessionToken(this.repoRoot);
     this.sessionToken = null;
     this.mcpToken = null;
@@ -1457,24 +1434,12 @@ export class StagentDaemon {
   }
 
   getClientCount(): number {
-    return this.clients.size;
+    return this.webSocketGateway.getClientCount();
   }
 
   /** 广播任意协议帧（仅已鉴权客户端），返回成功发送的客户端数 */
   broadcast<T>(type: IpcFrameType, payload?: T): number {
-    if (!this.wss) return 0;
-    const frame = createFrame(type, payload);
-    const serialized = JSON.stringify(frame);
-    let sent = 0;
-    for (const client of this.clients) {
-      const tracked = client as WebSocket & { authenticated?: boolean };
-      if (tracked.authenticated !== true) continue;
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(serialized);
-        sent += 1;
-      }
-    }
-    return sent;
+    return this.webSocketGateway.broadcast(type, payload);
   }
 
   /** 日志流式推送（分片 + 有界截断，PASS-5）；TASK-C.17 同步有界落盘 */
@@ -1957,170 +1922,6 @@ export class StagentDaemon {
       evidence_id: evidence.evidence_id,
       verdict: evidence.verdict.status,
       can_merge: evidence.verdict.can_merge,
-    });
-  }
-
-  private rejectUpgrade(
-    socket: import("node:net").Socket,
-    status: number,
-    message: string,
-  ): void {
-    socket.write(
-      `HTTP/1.1 ${status} ${message}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
-    );
-    socket.destroy();
-  }
-
-  private handleUpgrade(
-    req: http.IncomingMessage,
-    socket: import("node:net").Socket,
-    head: Buffer,
-  ): void {
-    // Host 头必须是回环地址（DNS Rebinding 防线：重绑定后请求不带 Origin，
-    // 唯一可靠的判别是 Host 头）
-    if (!isLocalHostAuthority(req.headers.host)) {
-      this.rejectUpgrade(socket, 403, "Forbidden");
-      return;
-    }
-
-    // Origin 校验仍在 Upgrade 阶段硬阻断（防跨站 WS 劫持）
-    const origin = req.headers.origin;
-    // Demo 预览来源额外拦截：sandbox iframe 的 "null" 源与 4100~4110 端口
-    if (isDemoPreviewOrigin(origin) || isRealPreviewOrigin(origin)) {
-      this.rejectUpgrade(socket, 403, "Forbidden");
-      return;
-    }
-    if (!isLocalOrigin(origin)) {
-      this.rejectUpgrade(socket, 403, "Forbidden");
-      return;
-    }
-
-    // 连接速率限制（G-12 防 DoS）：单 IP 滑窗计数，超限拒绝
-    const remote = req.socket.remoteAddress ?? "unknown";
-    const now = Date.now();
-    const windowStart = now - this.connectionWindowMs;
-    const recent = (this.connectionWindows.get(remote) ?? []).filter(
-      (t) => t >= windowStart,
-    );
-    if (recent.length >= this.maxConnectionsPerWindow) {
-      this.connectionWindows.set(remote, recent);
-      this.rejectUpgrade(socket, 429, "Too Many Requests");
-      return;
-    }
-    recent.push(now);
-    this.connectionWindows.set(remote, recent);
-
-    // 并发客户端总数上限
-    if (this.clients.size >= this.maxClients) {
-      this.rejectUpgrade(socket, 503, "Service Unavailable");
-      return;
-    }
-
-    // 注意：此处不再读取 Authorization 头或 ?token= query。
-    // 浏览器原生 WebSocket 无法携带自定义头；query 中的 Token 会进入
-    // 访问日志与历史记录。鉴权统一在连接建立后的第一帧 AUTH 完成，
-    // 失败 / 超时均以 4401（WS_CLOSE_UNAUTHORIZED）断开。
-    if (!this.wss) {
-      this.rejectUpgrade(socket, 503, "Service Unavailable");
-      return;
-    }
-
-    this.wss.handleUpgrade(req, socket, head, (ws) => {
-      this.wss?.emit("connection", ws, req);
-    });
-  }
-
-  private handleConnection(ws: WebSocket): void {
-    type TrackedSocket = WebSocket & {
-      lastSeen?: number;
-      authenticated?: boolean;
-    };
-    const tracked = ws as TrackedSocket;
-    this.clients.add(ws);
-    tracked.lastSeen = Date.now();
-    tracked.authenticated = false;
-
-    const sendError = (code: string, message: string): void => {
-      ws.send(JSON.stringify(createFrame("ERROR", { code, message })));
-    };
-    const rejectUnauthorized = (reason: string): void => {
-      sendError("E_UNAUTHORIZED", reason);
-      ws.close(WS_CLOSE_UNAUTHORIZED, "Unauthorized");
-    };
-
-    // 首帧 AUTH 超时：未在时限内完成鉴权即断开
-    const authTimer = setTimeout(() => {
-      if (!tracked.authenticated) {
-        rejectUnauthorized("AUTH frame required within auth timeout");
-      }
-    }, this.authTimeoutMs);
-    authTimer.unref?.();
-
-    ws.on("message", (raw) => {
-      tracked.lastSeen = Date.now();
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(raw.toString());
-      } catch {
-        sendError("INVALID_FRAME", "Frame must be valid JSON");
-        if (!tracked.authenticated) {
-          ws.close(WS_CLOSE_UNAUTHORIZED, "Unauthorized");
-        }
-        return;
-      }
-
-      if (!isIpcFrame(parsed)) {
-        sendError("UNKNOWN_FRAME_TYPE", "Unsupported frame type");
-        if (!tracked.authenticated) {
-          ws.close(WS_CLOSE_UNAUTHORIZED, "Unauthorized");
-        }
-        return;
-      }
-
-      // 未鉴权连接：唯一合法帧是 AUTH，其余一律以 4401 断开
-      if (!tracked.authenticated) {
-        if (parsed.type !== "AUTH") {
-          rejectUnauthorized("First frame must be AUTH");
-          return;
-        }
-        const payload = parsed.payload as Partial<AuthPayload> | undefined;
-        const token = typeof payload?.token === "string" ? payload.token : null;
-        if (!verifySessionToken(token, this.sessionToken)) {
-          rejectUnauthorized("Invalid session token");
-          return;
-        }
-        tracked.authenticated = true;
-        clearTimeout(authTimer);
-        ws.send(JSON.stringify(createFrame("AUTH_OK")));
-        // TASK-D.3：鉴权通过即回放持久化展示态，前端无需再拉一次接口
-        this.replayPresentationState(ws);
-        return;
-      }
-
-      // 已鉴权连接：帧方向门禁（§6.1 帧字典的收发方约束）。
-      // 客户端只允许发送 direction 含 client->server 的帧（PING、CHAT_EVENT），
-      // 伪造 server->client 帧（如 PONG / CONTRACT_UPDATE）拒绝并保持连接。
-      if (!isClientToServerAllowed(parsed.type)) {
-        sendError(
-          "FRAME_DIRECTION_FORBIDDEN",
-          `Frame type ${parsed.type} is server->client only`,
-        );
-        return;
-      }
-
-      // 规范 PASS-4：客户端每 5s 发送 PING，服务端立即回 PONG
-      if (parsed.type === "PING") {
-        ws.send(JSON.stringify(createFrame("PONG")));
-      }
-    });
-
-    ws.on("close", () => {
-      clearTimeout(authTimer);
-      this.clients.delete(ws);
-    });
-    ws.on("error", () => {
-      clearTimeout(authTimer);
-      this.clients.delete(ws);
     });
   }
 
