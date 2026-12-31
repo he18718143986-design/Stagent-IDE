@@ -50,14 +50,14 @@ describe("设置页：受控状态搬运后语义不变", () => {
     renderSettings();
     const b = screen.getByTestId("worker-control");
     expect(b).toHaveTextContent("GATEWAY_ENFORCED");
-    expect(b.className).toMatch(/green/);
+    expect(b.className).toMatch(/emerald/);
   });
 
   it("UNCONTROLLED_EXTERNAL 变黄，不说成受控", () => {
     renderSettings({ workerControl: "UNCONTROLLED_EXTERNAL" });
     const b = screen.getByTestId("worker-control");
     expect(b).toHaveTextContent("UNCONTROLLED_EXTERNAL");
-    expect(b.className).toMatch(/yellow/);
+    expect(b.className).toMatch(/amber/);
   });
 
   it("断开后台时受控状态标为未知并变暗（P.1 顺手修）", () => {
