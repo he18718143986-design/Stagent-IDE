@@ -138,6 +138,8 @@ function renderPane(
 beforeEach(() => {
   // TASK-CI.3：本文件发出的未桩接口，以离线失败应答（与哨兵行为一致）
   stubOfflineFetch(["/api/knowledge/modules"]);
+  // jsdom 未实现 scrollIntoView；AgentChatPane 挂载后会滚动到消息底部
+  Element.prototype.scrollIntoView = vi.fn();
 });
 
 describe("T-UI-1 确认按钮由唯一谓词决定", () => {
