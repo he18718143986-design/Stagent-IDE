@@ -5,7 +5,11 @@ import path from "node:path";
 
 import { ContractOrchestrator } from "../../daemon/pipeline/orchestrator";
 import { ContractStore } from "../../daemon/pipeline/contract-store";
-import { squashMerge } from "../../daemon/pipeline/merger";
+import {
+  E_MERGE_CONFLICT_REQUIRES_REVERIFY,
+  MergeGateError,
+  squashMerge,
+} from "../../daemon/pipeline/merger";
 import { CostMonitor } from "../../daemon/guard/cost-monitor";
 import { ScopedWorktreeGateway } from "../../daemon/mcp/gateway";
 import { AiWorker } from "../../daemon/worker/ai-worker";
@@ -460,7 +464,7 @@ describe("E2E / Protected 保护模式全链路（1 张卡 + Gate 0~4 + Trailer 
     expect(fs.existsSync(evidenceFile)).toBe(true);
   });
 
-  it("⑦ User-First Discard：冲突处永远以用户版本为准，AI 冲突改动丢弃且不抛 Git 冲突界面", async () => {
+  it("⑦ 冲突交用户裁定：不静默 -X ours 丢弃 AI 改动，主干保持用户版本且无冲突标记", async () => {
     addProtectionEntry(repo, "登录", ["src/auth/**"]);
     const contract = pendingContract({
       title: "Protected 冲突仲裁",
@@ -504,26 +508,33 @@ describe("E2E / Protected 保护模式全链路（1 张卡 + Gate 0~4 + Trailer 
     const outcome = await orchestrator.execute(contract.contract_id);
     expect(outcome.evidence.verdict.status).toBe("PASSED");
 
-    // 核销：不向用户抛 Git 冲突界面，直接按「用户优先」仲裁
-    const merged = await squashMerge({
+    // 架构 §0.6.3：已禁用静默 -X ours 丢弃改动。冲突必须停下、清理暂存区，
+    // 交用户裁定（基于最新主分支重演并重新验证，或中止 / 人工核对）。
+    const headBefore = git(repo, ["rev-parse", "HEAD"]).trim();
+    const err = await squashMerge({
       repoRoot: repo,
       contractId: contract.contract_id,
       evidence: outcome.evidence,
       reviewer: "local-user",
-    });
-    expect(merged.conflictResolution).toBe("USER_FIRST_DISCARD");
-    expect(merged.nothingToMerge).toBe(false);
-    expect(merged.commitMessage).toContain("冲突处理：以用户主分支版本为准");
-    expect(merged.commitMessage).toContain("Stagent-Verdict: PASSED");
+    }).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(MergeGateError);
+    expect((err as MergeGateError).code).toBe(
+      E_MERGE_CONFLICT_REQUIRES_REVERIFY,
+    );
 
-    // 冲突处是用户版本，非冲突的 AI 改动正常进入主干
+    // 主干没被动过：仍是用户提交，用户版本原样保留，AI 改动（含非冲突文件）都未进入主干
+    expect(git(repo, ["rev-parse", "HEAD"]).trim()).toBe(headBefore);
     expect(
       fs.readFileSync(path.join(repo, "src", "auth", "login.ts"), "utf8"),
     ).toContain("USER");
-    expect(
-      fs.readFileSync(path.join(repo, "src", "auth", "session.ts"), "utf8"),
-    ).toContain("AI");
-    // 冲突标记没有泄漏到用户代码里
+    expect(fs.existsSync(path.join(repo, "src", "auth", "session.ts"))).toBe(
+      false,
+    );
+    // 暂存区已清理，冲突标记没有泄漏到用户代码里
+    expect(git(repo, ["status", "--porcelain"]).trim()).toBe("");
     expect(
       fs.readFileSync(path.join(repo, "src", "auth", "login.ts"), "utf8"),
     ).not.toContain("<<<<<<<");

@@ -233,9 +233,15 @@ describe("仓库里的 TASK-C.4 卡就是一份合同", () => {
         approved_revision: 1,
       },
     };
-    const joined = joinContract(card, runtime);
+    // bf81805 起 contract_id 只允许 [A-Za-z0-9_-]（防路径穿越 / 落盘文件名注入），
+    // 任务卡编号里的「.」不再是合法合同号：原样拼装必须被拒，不得静默改名。
+    expect(() => joinContract(card, runtime)).toThrow(/contract_id/);
+
+    // 卡面其余内容仍是一份合同：换成合法合同号后通过 schema，并能原样拆回同一张卡。
+    const contractCard = { ...card, id: card.id.replace(/\./g, "-") };
+    const joined = joinContract(contractCard, runtime);
     expect(softwareContractSchema.safeParse(joined).success).toBe(true);
-    expect(joined.contract_id).toBe("TASK-C.4");
+    expect(joined.contract_id).toBe("TASK-C-4");
 
     const governance = card.governance;
     const symbols = Object.fromEntries(
@@ -247,11 +253,16 @@ describe("仓库里的 TASK-C.4 卡就是一份合同", () => {
         { case: t.case, debt: t.debt },
       ]),
     );
-    const again = splitContract(joined, designNoteFromCard(card), governance, {
-      symbols,
-      cases,
-    }).card;
-    expect(again).toEqual(card);
+    const again = splitContract(
+      joined,
+      designNoteFromCard(contractCard),
+      governance,
+      {
+        symbols,
+        cases,
+      },
+    ).card;
+    expect(again).toEqual(contractCard);
   });
 
   it("DesignNote 通过 DN-1～DN-5（测试目录按本仓 vitest 收录）", () => {

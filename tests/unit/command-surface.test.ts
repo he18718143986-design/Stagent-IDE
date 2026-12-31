@@ -9,7 +9,7 @@ describe("TASK-C.9a resolveCommandSurface", () => {
       inProgress: false,
     });
     expect(s.phase).toBe("no_key");
-    expect(s.primaryCtaTestId).toBe("chat-relaunch-with-token");
+    expect(s.primaryCtaTestId).toBe("chat-reopen-command");
     expect(s.welcomeVariant).toBe("connect");
     expect(s.openProjectDefaultExpanded).toBe(false);
   });

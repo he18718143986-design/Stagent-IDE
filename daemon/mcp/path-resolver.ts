@@ -344,6 +344,28 @@ function ensureSafeParentDirsSync(
 }
 
 /**
+ * Windows 等平台没有 O_NOFOLLOW（`fs.constants.O_NOFOLLOW` 为 undefined），open 会静默跟随叶子
+ * 符号链接。此时退而在 open 前 lstat 叶子：是符号链接即拒绝。不如 O_NOFOLLOW 原子（仍有极窄的
+ * TOCTOU 窗口），但至少不会对已存在的叶子符号链接“写穿”。
+ */
+function assertLeafNotSymlinkWithoutNoFollow(
+  targetAbsolute: string,
+  safe: SafePathResult,
+  targetPath: string,
+  worktreeRoot: string,
+): void {
+  if (fs.constants.O_NOFOLLOW !== undefined) return;
+  const leaf = fs.lstatSync(targetAbsolute, { throwIfNoEntry: false });
+  if (leaf?.isSymbolicLink()) {
+    throw new PathTraversalError(
+      `Refusing to write through symlink '${safe.relativePath}' (O_NOFOLLOW unavailable; lstat check)`,
+      targetPath,
+      worktreeRoot,
+    );
+  }
+}
+
+/**
  * Writes a file inside `worktreeRoot` using O_NOFOLLOW (and optional O_EXCL) to
  * close leaf symlink-swap TOCTOU windows. Parent directories are created and
  * verified segment-by-segment without following symlinks.
@@ -385,6 +407,13 @@ export function writeFileNoFollowSync(
     fs.constants.O_CREAT |
     (options.exclusive ? fs.constants.O_EXCL : fs.constants.O_TRUNC) |
     noFollowFlag;
+
+  assertLeafNotSymlinkWithoutNoFollow(
+    targetAbsolute,
+    safe,
+    targetPath,
+    worktreeRoot,
+  );
 
   let fd: number | undefined;
   try {
@@ -449,6 +478,13 @@ export async function writeFileNoFollow(
     fs.constants.O_CREAT |
     (options.exclusive ? fs.constants.O_EXCL : fs.constants.O_TRUNC) |
     noFollowFlag;
+
+  assertLeafNotSymlinkWithoutNoFollow(
+    targetAbsolute,
+    safe,
+    targetPath,
+    worktreeRoot,
+  );
 
   let handle: fs.promises.FileHandle | undefined;
   try {

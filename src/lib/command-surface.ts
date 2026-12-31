@@ -43,9 +43,10 @@ export function resolveCommandSurface(
   input: CommandSurfaceInput,
 ): CommandSurface {
   if (!input.hasSession) {
+    // 无钥匙一键重开已因凭据安全停用（2a4347b）；主 CTA 指向右栏里的终端重开命令
     return {
       phase: "no_key",
-      primaryCtaTestId: "chat-relaunch-with-token",
+      primaryCtaTestId: "chat-reopen-command",
       welcomeVariant: "connect",
       quietHeaderBadge: true,
       openProjectDefaultExpanded: false,

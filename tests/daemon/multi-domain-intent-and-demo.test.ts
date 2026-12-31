@@ -527,6 +527,14 @@ describe("Daemon 多领域端到端路由集成", () => {
     repo = null;
   });
 
+  // 每次 boot 用独立端口段：Windows 上 fetch(undici) 会复用上一个用例已关闭 daemon 的
+  // keep-alive 连接（同 host:port），导致下一个用例 ECONNRESET。
+  // Reserve the full block in test-port-map; each boot consumes one 8-port slot.
+  const MULTI_DOMAIN_TEST_PORT_RESERVATION = {
+    startPort: 3876,
+    endPort: 3891,
+  } as const;
+  let bootIndex = 0;
   const boot = async (prefix: string) => {
     repo = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
     git(repo, ["init", "-q", "-b", "main"]);
@@ -536,10 +544,15 @@ describe("Daemon 多领域端到端路由集成", () => {
     git(repo, ["add", "."]);
     git(repo, ["commit", "-q", "-m", "init"]);
 
+    const portSlot = bootIndex++ % 2;
+    const startPort =
+      MULTI_DOMAIN_TEST_PORT_RESERVATION.startPort + portSlot * 8;
+    const endPort = startPort + 7;
     daemon = createDaemon({
       repoRoot: repo,
-      startPort: 3670,
-      endPort: 3685,
+      // 3670–3685 与 pick-folder / contract-api 重叠（test-port-map），改到空闲段
+      startPort,
+      endPort,
       enableCrashRecovery: false,
     });
     const info = await daemon.start();

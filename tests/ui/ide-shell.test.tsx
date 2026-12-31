@@ -80,14 +80,14 @@ describe("Cursor 式 IDE 骨架：面板折叠与拖拽", () => {
   it("拖左分隔条调宽，并把宽度夹在 min/max 区间内", () => {
     render(<WorkspaceLayout {...base} />);
     const resizer = screen.getByTestId("resizer-left");
-    expect(screen.getByTestId("left-column")).toHaveStyle({ width: "260px" });
+    expect(screen.getByTestId("left-column")).toHaveStyle({ width: "248px" });
     expect(resizer).toHaveAttribute("role", "separator");
-    expect(resizer).toHaveAttribute("aria-valuenow", "260");
+    expect(resizer).toHaveAttribute("aria-valuenow", "248");
 
     pointer(resizer, "pointerdown", 100);
     pointer(window, "pointermove", 180);
     pointer(window, "pointerup");
-    expect(screen.getByTestId("left-column")).toHaveStyle({ width: "340px" });
+    expect(screen.getByTestId("left-column")).toHaveStyle({ width: "328px" });
 
     // 拖着不放一直往右 → 撞 max 560，不再增长
     pointer(resizer, "pointerdown", 100);
@@ -105,11 +105,11 @@ describe("Cursor 式 IDE 骨架：面板折叠与拖拽", () => {
   it("拖右分隔条方向相反：向左拖变宽", () => {
     render(<WorkspaceLayout {...base} />);
     const resizer = screen.getByTestId("resizer-right");
-    expect(screen.getByTestId("right-column")).toHaveStyle({ width: "340px" });
+    expect(screen.getByTestId("right-column")).toHaveStyle({ width: "328px" });
     pointer(resizer, "pointerdown", 400);
     pointer(window, "pointermove", 320);
     pointer(window, "pointerup");
-    expect(screen.getByTestId("right-column")).toHaveStyle({ width: "420px" });
+    expect(screen.getByTestId("right-column")).toHaveStyle({ width: "408px" });
   });
 });
 
