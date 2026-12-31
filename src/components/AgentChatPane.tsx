@@ -181,7 +181,11 @@ export function AgentChatPane({
         <p className="mt-2">
           为防止本机其他网页窃取会话凭据，已停用无钥匙一键重开。请在本机终端重新打开：
         </p>
-        <code className="mt-2 block overflow-x-auto whitespace-nowrap rounded bg-muted px-2 py-1 font-mono text-[11px]">
+        <code
+          data-testid="chat-reopen-command"
+          data-primary-cta="true"
+          className="mt-2 block overflow-x-auto whitespace-nowrap rounded bg-muted px-2 py-1 font-mono text-[11px]"
+        >
           npx tsx bin/stagent.ts open &lt;项目路径&gt;
         </code>
         <p className="mt-3 text-xs opacity-70">
@@ -329,7 +333,7 @@ export function AgentChatPane({
               data-primary-cta={
                 primaryCtaTestId === "open-key-settings" ||
                 (commandPhase === "no_key" &&
-                  primaryCtaTestId !== "chat-relaunch-with-token")
+                  primaryCtaTestId !== "chat-reopen-command")
                   ? "true"
                   : undefined
               }

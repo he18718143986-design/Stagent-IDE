@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { safeRmSync } from "../helpers/tmp";
 import http from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -8,6 +9,10 @@ import {
   writeRealPlaytestStub,
   type RealPreviewServer,
 } from "../../daemon/supervisor/preview/real-preview-server";
+import {
+  E_REAL_PREVIEW_IDENTITY_UNVERIFIED,
+  PREVIEW_IDENTITY_HEADER_NAME,
+} from "../../daemon/supervisor/preview/types";
 
 const tmpRoots: string[] = [];
 const servers: RealPreviewServer[] = [];
@@ -68,15 +73,44 @@ describe("real-preview-server（TASK-S.6b）", () => {
     expect(statuses.at(-1)).toBe("STOPPED");
   });
 
-  it("attachUrl 外链挂载不启自建进程", async () => {
+  it("attachUrl 外链挂载不启自建进程（携带候选身份头并通过探测）", async () => {
+    const identity = {
+      name: PREVIEW_IDENTITY_HEADER_NAME,
+      value: "candidate-attach-1",
+    };
+    const external = http.createServer((_req, res) => {
+      res.writeHead(200, { [identity.name]: identity.value });
+      res.end("external-ok");
+    });
+    await new Promise<void>((resolve, reject) => {
+      external.once("error", reject);
+      external.listen(0, "127.0.0.1", () => resolve());
+    });
+    try {
+      const port = (external.address() as AddressInfo).port;
+      const server = createRealPreviewServer({
+        contractId: "ctr-attach",
+        attachUrl: `http://127.0.0.1:${port}/app/`,
+        expectedHeader: identity,
+      });
+      servers.push(server);
+      const handle = await server.start();
+      expect(handle.owned).toBe(false);
+      expect(handle.url).toContain(`127.0.0.1:${port}`);
+      expect(handle.port).toBe(port);
+    } finally {
+      await new Promise<void>((resolve) => external.close(() => resolve()));
+    }
+  });
+
+  it("attachUrl 未绑定候选身份头时拒绝挂载（I-08）", async () => {
     const server = createRealPreviewServer({
-      contractId: "ctr-attach",
+      contractId: "ctr-attach-unverified",
       attachUrl: "http://127.0.0.1:4207/app/",
     });
     servers.push(server);
-    const handle = await server.start();
-    expect(handle.owned).toBe(false);
-    expect(handle.url).toContain("127.0.0.1:4207");
-    expect(handle.port).toBe(4207);
+    await expect(server.start()).rejects.toThrow(
+      E_REAL_PREVIEW_IDENTITY_UNVERIFIED,
+    );
   });
 });

@@ -40,6 +40,16 @@ vi.mock("@/lib/daemon-api", async (orig) => {
       repoRoot: "/Users/tina/Desktop/1020",
       currentBranch: "main",
     })),
+    // 仓库名 / 分支在安全加固后只经带 token 的 /api/status 下发（/health 不再暴露 repoRoot）
+    fetchDaemonStatus: vi.fn(async () => ({
+      status: "ok",
+      version: "test",
+      pid: 0,
+      port: 0,
+      repoRoot: "/Users/tina/Desktop/1020",
+      currentBranch: "main",
+      uptime: 0,
+    })),
     fetchProtection: vi.fn(async () => ({
       mode: "VIBE",
       entries: [],
@@ -121,6 +131,8 @@ async function openRequirement(title: string) {
 }
 
 beforeEach(() => {
+  // 带会话 token 才会拉 /api/status（仓库名来源）；值为合法格式的测试占位
+  sessionStorage.setItem("stagent.sessionToken", "a".repeat(64));
   // TASK-CI.3：本文件发出的未桩接口，以离线失败应答（与哨兵行为一致）
   stubOfflineFetch([
     "/api/supervisor/journey",
@@ -133,6 +145,7 @@ beforeEach(() => {
     "/api/playtest/reference-snapshots",
     "/api/baseline",
     "/api/playtest/status",
+    "/api/recent-projects",
   ]);
 });
 

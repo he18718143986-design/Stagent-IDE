@@ -107,8 +107,18 @@ jobs:
           sudo apt-get update
           DOCKER_VERSION="5:29.10.2-1~ubuntu.24.04~noble"
           sudo apt-get install -y docker-ce="$DOCKER_VERSION" docker-ce-cli="$DOCKER_VERSION" containerd.io docker-buildx-plugin docker-compose-plugin
+          # Use the containerd image store so a locally built candidate image is
+          # addressable by its immutable repo@sha256 digest without a registry push.
+          sudo python3 - <<'PY'
+          import json, os
+          p = "/etc/docker/daemon.json"
+          d = json.load(open(p)) if os.path.exists(p) and os.path.getsize(p) else {}
+          d.setdefault("features", {})["containerd-snapshotter"] = True
+          json.dump(d, open(p, "w"), indent=2)
+          PY
           sudo systemctl restart docker
           docker version
+          docker info --format 'DriverStatus={{json .DriverStatus}}'
           server_version="$(docker version --format '{{.Server.Version}}')"
           node - "$server_version" <<'NODE'
           const actual = process.argv[2].split(".").map((x) => Number.parseInt(x, 10));
@@ -136,6 +146,31 @@ jobs:
           docker pull ghcr.io/he18718143986-design/ide-verification@sha256:d677e96ebeabcf4d07aefbe143d59b611a693232ccb8a8cb05c4e68638708ead
           docker image inspect node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 --format '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}'
           docker image inspect ghcr.io/he18718143986-design/ide-verification@sha256:d677e96ebeabcf4d07aefbe143d59b611a693232ccb8a8cb05c4e68638708ead --format '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}'
+      - name: Select verification image for this lockfile pair
+        shell: bash
+        run: |
+          set -euo pipefail
+          pinned="ghcr.io/he18718143986-design/ide-verification@sha256:d677e96ebeabcf4d07aefbe143d59b611a693232ccb8a8cb05c4e68638708ead"
+          actual="$(sha256sum package.json package-lock.json | sha256sum | cut -d ' ' -f1)"
+          baked="$(docker run --rm --pull=never --network none --entrypoint cat "$pinned" /opt/stagent-runtime/lockfiles.sha256 | head -c 64)"
+          if [ "$actual" = "$baked" ]; then
+            echo "Pinned verification image matches this package.json/package-lock.json pair"
+            echo "P1_81_VERIFICATION_IMAGE=$pinned" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          # The entrypoint rejects a lockfile pair the image was not built for, so a
+          # PR that changes the lockfiles is verified against a candidate image built
+          # from this exact pair; main publishes it and the pinned digest is bumped.
+          echo "Lockfile pair changed (pinned=$baked workspace=$actual); building a candidate image"
+          tag="ghcr.io/he18718143986-design/ide-verification:candidate-${GITHUB_SHA}"
+          docker build --platform linux/arm64 --provenance=false --sbom=false -f Dockerfile.verification -t "$tag" .
+          digest="$(docker image inspect "$tag" --format '{{.Id}}')"
+          ref="ghcr.io/he18718143986-design/ide-verification@${digest}"
+          docker image inspect "$ref" --format '{{.Os}}/{{.Architecture}}'
+          candidate="$(docker run --rm --pull=never --network none --entrypoint cat "$ref" /opt/stagent-runtime/lockfiles.sha256 | head -c 64)"
+          test "$candidate" = "$actual"
+          echo "Candidate verification image: $ref"
+          echo "P1_81_VERIFICATION_IMAGE=$ref" >> "$GITHUB_ENV"
       - name: Run P1.81 live Daemon verification execute acceptance
         env:
           P1_81_ENABLE_DOCKER_INTEGRATION_TEST: "1"

@@ -18,7 +18,11 @@ import {
   type AppPreviewHandle,
 } from "../../daemon/supervisor/preview/app-runner";
 import { findAvailablePort } from "../../daemon/core/port-finder";
-import { REAL_PREVIEW_PORT_RANGE } from "../../daemon/supervisor/preview/types";
+import {
+  E_PREVIEW_CONTAINER_BLOCKED,
+  REAL_PREVIEW_PORT_RANGE,
+} from "../../daemon/supervisor/preview/types";
+import { createLocalPreviewContainerHost } from "../helpers/local-preview-container-host";
 
 /**
  * TASK-L.5：真实预览 runner 单测。
@@ -118,6 +122,21 @@ const HANGING_SERVER = `
 console.error("fixture-stderr-tail: not listening on purpose");
 setInterval(() => {}, 60_000);
 `;
+
+/**
+ * 满载并发下 fixture 子进程可能在 waitReady 的 3s 窗口结束后才写出 stderr，
+ * 断言 stderr 尾部前先等子进程真正写出（与「是否判为 ready」无关，只消除启动时序竞态）。
+ */
+async function waitForStderr(
+  getStderr: () => string,
+  needle: string,
+  timeoutMs = 15_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!getStderr().includes(needle) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
 
 afterEach(async () => {
   while (running.length > 0) {
@@ -349,6 +368,7 @@ describe("app-preview-runner（TASK-L.5）", () => {
         worktreeDir: dir,
         port,
         command: nodeServerCommand(dir),
+        containerHost: createLocalPreviewContainerHost(),
       });
       running.push(handle);
 
@@ -386,9 +406,11 @@ describe("app-preview-runner（TASK-L.5）", () => {
         worktreeDir: dir,
         port,
         command: nodeServerCommand(dir),
+        containerHost: createLocalPreviewContainerHost(),
       });
       running.push(handle);
 
+      await waitForStderr(() => handle.stderr(), "fixture-stderr-tail");
       const ready = await waitReady(port, {
         intervalMs: 200,
         timeoutMs: 3_000,
@@ -420,9 +442,11 @@ describe("app-preview-runner（TASK-L.5）", () => {
           worktreeDir: dir,
           port,
           command: nodeServerCommand(dir),
+          containerHost: createLocalPreviewContainerHost(),
         });
         running.push(handle);
 
+        await waitForStderr(() => handle.stderr(), "fixture-stderr-tail");
         const ready = await waitReady(port, {
           intervalMs: 200,
           timeoutMs: 3_000,
@@ -453,6 +477,7 @@ describe("app-preview-runner（TASK-L.5）", () => {
         worktreeDir: dir,
         port,
         command: nodeServerCommand(dir),
+        containerHost: createLocalPreviewContainerHost(),
       });
       const ready = await waitReady(port, {
         timeoutMs: 30_000,
@@ -485,6 +510,34 @@ describe("app-preview-runner（TASK-L.5）", () => {
         });
       });
     }, 40_000);
+
+    it("没有容器宿主时 fail closed，不回退到宿主机执行（D6）", async () => {
+      const dir = newRepo();
+      writePkg(dir, { dev: "node server.cjs" }, HANGING_SERVER);
+      await expect(
+        startAppPreview({
+          worktreeDir: dir,
+          port: 4200,
+          command: nodeServerCommand(dir),
+        }),
+      ).rejects.toThrow(E_PREVIEW_CONTAINER_BLOCKED);
+    });
+
+    it("容器宿主的镜像不是不可变 @sha256 摘要时同样阻断", async () => {
+      const dir = newRepo();
+      writePkg(dir, { dev: "node server.cjs" }, HANGING_SERVER);
+      await expect(
+        startAppPreview({
+          worktreeDir: dir,
+          port: 4200,
+          command: nodeServerCommand(dir),
+          containerHost: {
+            ...createLocalPreviewContainerHost(),
+            approvedImageDigest: "stagent/test-preview:latest",
+          },
+        }),
+      ).rejects.toThrow(E_PREVIEW_CONTAINER_BLOCKED);
+    });
 
     it("无脚本时 startAppPreview 抛出白话错误", async () => {
       const dir = newRepo();
