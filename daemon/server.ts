@@ -179,6 +179,8 @@ import { handleRepoRoutes } from "./http/repo-routes";
 import { handleProjectRoutes } from "./http/project-routes";
 import { handleWorktreeFilesRoute } from "./http/worktree-files-routes";
 import { resolveSafeWorktreePath } from "./http/file-context";
+import { handleProtectionRoutes } from "./http/protection-routes";
+import { handleChatRoutes } from "./http/chat-routes";
 import { WorkerRegistrationRuntime } from "./worker/worker-registration-runtime";
 import { ModelGatewayChildService } from "./worker/cli-host/model-gateway-child-service";
 import {
@@ -2141,237 +2143,6 @@ export class StagentDaemon {
    */
   resolveWorktreePath(contractId: string): string {
     return resolveSafeWorktreePath(this.repoRoot, contractId);
-  }
-
-  /**
-   * TASK-P.1 保护清单与本轮授权的控制面 API。
-   * 清单修改只走这里（UI 开关/推荐卡），AI 的任何写通道都被门卫挡住；
-   * hook 通道投递的拦截请求在每次访问时并入待审批卡（文件队列，不新增 WS 帧）。
-   */
-  private async handleProtection(
-    req: http.IncomingMessage,
-    res: http.ServerResponse,
-    method: string,
-    pathname: string,
-  ): Promise<void> {
-    try {
-      drainProtectionRequests(this.repoRoot);
-
-      if (method === "GET" && pathname === "/api/protection") {
-        let entries: unknown[] = [];
-        let corrupt: string | null = null;
-        try {
-          entries = loadProtectionList(this.repoRoot).entries;
-        } catch (err) {
-          corrupt = (err as Error).message;
-        }
-        const state = loadRoundState(this.repoRoot);
-        const cp = getCheckpoint(this.repoRoot);
-        this.sendJson(res, 200, {
-          // 清单损坏时门卫按全拦截运行，不能显示成自由模式 VIBE
-          mode: corrupt ? "CORRUPT" : entries.length > 0 ? "PROTECTED" : "VIBE",
-          entries,
-          corrupt,
-          round: {
-            roundId: state.roundId,
-            startedAt: state.startedAt,
-            pending: state.pending,
-            approvedFiles: state.approvedFiles,
-          },
-          checkpoint: cp ? { roundId: cp.roundId, at: cp.at } : null,
-        });
-        return;
-      }
-
-      if (method === "GET" && pathname === "/api/protection/recommendations") {
-        this.sendJson(res, 200, {
-          recommendations: recommendProtections(this.repoRoot),
-        });
-        return;
-      }
-
-      if (
-        method === "POST" &&
-        pathname === "/api/protection/recommendations/apply"
-      ) {
-        const body = (await this.readJsonBody(req)) as { names?: string[] };
-        const wanted = new Set(body.names ?? []);
-        const recs = recommendProtections(this.repoRoot);
-        const added = recs
-          .filter((r) => wanted.has(r.name))
-          .map((r) => addProtectionEntry(this.repoRoot, r.name, r.patterns));
-        this.sendJson(res, 200, {
-          added,
-          entries: loadProtectionList(this.repoRoot).entries,
-        });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/api/protection/entries") {
-        const body = (await this.readJsonBody(req)) as {
-          name?: string;
-          patterns?: string[];
-        };
-        const name = (body.name ?? "").trim();
-        const patterns = (body.patterns ?? []).filter(
-          (p) => typeof p === "string" && p.trim().length > 0,
-        );
-        if (!name || patterns.length === 0) {
-          this.sendJson(res, 400, { error: "name 与 patterns 均必填" });
-          return;
-        }
-        const entry = addProtectionEntry(this.repoRoot, name, patterns);
-        this.sendJson(res, 201, {
-          entry,
-          entries: loadProtectionList(this.repoRoot).entries,
-        });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/api/protection/entries/remove") {
-        const body = (await this.readJsonBody(req)) as { id?: string };
-        if (!body.id || !removeProtectionEntry(this.repoRoot, body.id)) {
-          this.sendJson(res, 404, { error: "entry not found" });
-          return;
-        }
-        this.sendJson(res, 200, {
-          entries: loadProtectionList(this.repoRoot).entries,
-        });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/api/protection/decisions") {
-        const body = (await this.readJsonBody(req)) as {
-          cardId?: string;
-          decision?: string;
-        };
-        if (
-          !body.cardId ||
-          (body.decision !== "approve" && body.decision !== "deny")
-        ) {
-          this.sendJson(res, 400, { error: "cardId 与 decision 必填" });
-          return;
-        }
-        const card = decideApproval(this.repoRoot, body.cardId, body.decision);
-        if (!card) {
-          this.sendJson(res, 404, { error: "card not found" });
-          return;
-        }
-        const state = loadRoundState(this.repoRoot);
-        this.sendJson(res, 200, {
-          card,
-          pending: state.pending,
-          approvedFiles: state.approvedFiles,
-        });
-        return;
-      }
-
-      if (method === "POST" && pathname === "/api/protection/round/start") {
-        try {
-          const state = ensureRoundStarted(this.repoRoot, "manual");
-          const cp = await ensureCheckpoint(this.repoRoot);
-          this.sendJson(res, 200, {
-            roundId: state.roundId,
-            checkpointAt: cp.at,
-          });
-        } catch (err) {
-          this.sendJson(res, 409, {
-            error: "E_CHECKPOINT_FAILED",
-            message: `快照失败，本轮不开工：${(err as Error).message}`,
-          });
-        }
-        return;
-      }
-
-      if (method === "POST" && pathname === "/api/protection/undo") {
-        try {
-          const result = await undoLatestCheckpoint(this.repoRoot);
-          this.sendJson(res, result.undone ? 200 : 404, result);
-        } catch (err) {
-          this.sendJson(res, 409, {
-            error: "E_UNDO_FAILED",
-            message: (err as Error).message,
-          });
-        }
-        return;
-      }
-
-      if (method === "GET" && pathname === "/api/protection/pending") {
-        const state = loadRoundState(this.repoRoot);
-        this.sendJson(res, 200, {
-          roundId: state.roundId,
-          pending: state.pending,
-          approvedFiles: state.approvedFiles,
-        });
-        return;
-      }
-
-      this.sendJson(res, 404, { error: "Not Found", path: pathname });
-    } catch (err) {
-      this.sendJson(res, 400, { error: (err as Error).message });
-    }
-  }
-
-  /** TASK-C.6 右栏会话 REST；流式事件经 WS CHAT_EVENT 推送 */
-  private async handleChat(
-    req: http.IncomingMessage,
-    res: http.ServerResponse,
-    method: string,
-    pathname: string,
-  ): Promise<void> {
-    try {
-      if (method === "GET" && pathname === "/api/chat/adapters") {
-        this.sendJson(res, 200, { adapters: this.chat.listAdapters() });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/chat/sessions") {
-        this.sendJson(res, 200, { sessions: this.chat.listSessions() });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/chat/sessions") {
-        const body = (await this.readJsonBody(req)) as { adapter_id?: string };
-        const session = this.chat.createSession(body.adapter_id);
-        this.sendJson(res, 201, { session });
-        return;
-      }
-      const m = pathname.match(
-        /^\/api\/chat\/sessions\/([A-Za-z0-9_-]+)(?:\/(messages|interrupt))?$/,
-      );
-      if (m) {
-        const id = m[1] ?? "";
-        const action = m[2];
-        if (method === "GET" && !action) {
-          const session = this.chat.getSession(id);
-          if (!session) this.sendJson(res, 404, { error: "session not found" });
-          else this.sendJson(res, 200, { session });
-          return;
-        }
-        if (method === "POST" && action === "messages") {
-          // P.1：本轮开工前必须有快照（快照失败则本轮不开工）
-          try {
-            ensureRoundStarted(this.repoRoot, "chat");
-            await ensureCheckpoint(this.repoRoot);
-          } catch (err) {
-            this.sendJson(res, 409, {
-              error: "E_CHECKPOINT_FAILED",
-              message: `快照失败，本轮不开工：${(err as Error).message}`,
-            });
-            return;
-          }
-          const body = (await this.readJsonBody(req)) as { text?: string };
-          const result = this.chat.send(id, String(body.text ?? ""));
-          this.sendJson(res, 202, { result });
-          return;
-        }
-        if (method === "POST" && action === "interrupt") {
-          this.sendJson(res, 200, { interrupted: this.chat.interrupt(id) });
-          return;
-        }
-      }
-      this.sendJson(res, 404, { error: "Not Found", path: pathname });
-    } catch (err) {
-      this.sendJson(res, 400, { error: (err as Error).message });
-    }
   }
 
   /**
@@ -4868,7 +4639,7 @@ export class StagentDaemon {
         this.sendJson(res, 401, { error: "Unauthorized" });
         return;
       }
-      await this.handleProtection(req, res, method, pathname);
+      await handleProtectionRoutes(this, req, res, method, pathname);
       return;
     }
 
@@ -4877,7 +4648,7 @@ export class StagentDaemon {
         this.sendJson(res, 401, { error: "Unauthorized" });
         return;
       }
-      await this.handleChat(req, res, method, pathname);
+      await handleChatRoutes(this, req, res, method, pathname);
       return;
     }
 
