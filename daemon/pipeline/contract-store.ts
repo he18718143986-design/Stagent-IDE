@@ -24,6 +24,7 @@ import {
 
 export const E_SCHEME_BINDING_IMMUTABLE = "E_SCHEME_BINDING_IMMUTABLE";
 export const E_CREATION_MODE_IMMUTABLE = "E_CREATION_MODE_IMMUTABLE";
+export const E_ILLEGAL_STATE_SAVE = "E_ILLEGAL_STATE_SAVE";
 export { E_INVALID_CONTRACT_ID };
 
 /**
@@ -62,6 +63,18 @@ export class SchemeBindingImmutableError extends Error {
   ) {
     super(`[${E_SCHEME_BINDING_IMMUTABLE}] ${message}`);
     this.name = "SchemeBindingImmutableError";
+  }
+}
+
+/**
+ * CVE-INTERNAL-2024-001: 非法使用 save() 修改合同状态。
+ * 状态转换必须通过 store.transition() 进行，以确保状态机校验和审计追踪。
+ */
+export class IllegalStateSaveError extends Error {
+  readonly code: typeof E_ILLEGAL_STATE_SAVE = E_ILLEGAL_STATE_SAVE;
+  constructor(message: string) {
+    super(`[${E_ILLEGAL_STATE_SAVE}] ${message}`);
+    this.name = "IllegalStateSaveError";
   }
 }
 
@@ -192,6 +205,27 @@ export class ContractStore {
         );
       }
     }
+
+    // CVE-INTERNAL-2024-001: 状态转换安全门禁
+    // save() 只能用于：1) 新合同创建；2) 不改变状态的字段更新
+    // 所有状态转换必须通过 store.transition() 进行
+    if (priorMode.fileExists) {
+      const prior = this.get(validated.contract_id);
+      if (prior) {
+        const lifecycleChanged =
+          prior.lifecycle_state !== validated.lifecycle_state;
+        const approvalChanged = prior.approval.status !== validated.approval.status;
+
+        if (lifecycleChanged || approvalChanged) {
+          throw new IllegalStateSaveError(
+            `save() cannot change lifecycle_state (${prior.lifecycle_state} → ${validated.lifecycle_state}) ` +
+              `or approval.status (${prior.approval.status} → ${validated.approval.status}). ` +
+              `Use store.transition() for state changes.`,
+          );
+        }
+      }
+    }
+
     writeJsonAtomic(this.filePath(validated.contract_id), validated);
     return validated;
   }

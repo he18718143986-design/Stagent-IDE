@@ -220,9 +220,22 @@ export async function handleContractRoutes(
       }
       // TASK-P1.31（P131-P2）：creation_mode 仅由服务端判定写入，请求体自带值一律覆盖（防伪造）。
       // 快照分支 → SEALED_SPEC；其余直签 → LEGACY_DIRECT（当前签署入口无服务端可验证的快速通道信号）。
+      // 
+      // CVE-INTERNAL-2024-001: 服务端强制控制生命周期状态与审批状态，拒绝客户端伪造
+      // 所有新合同必须从 DRAFT/DRAFT 开始；状态转换只能通过 store.transition() 进行
       contract = softwareContractSchema.parse({
         ...contract,
         creation_mode: body.confirmation_id ? "SEALED_SPEC" : "LEGACY_DIRECT",
+        // 强制初始生命周期状态
+        lifecycle_state: "DRAFT",
+        // 强制初始审批状态
+        approval: {
+          status: "DRAFT",
+          approved_by: null,
+          approved_at: null,
+          approved_revision: null,
+          rejection_reason: null,
+        },
       });
       const saved = store.save(contract);
       server.emitContractUpdate(saved);

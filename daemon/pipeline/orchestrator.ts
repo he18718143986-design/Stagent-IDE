@@ -270,6 +270,19 @@ export class ReplayConflictError extends Error {
   }
 }
 
+/**
+ * CVE-INTERNAL-2024-001: Worker 启动安全校验失败。
+ * 用于阻止未经审批或审批证明不完整的合同进入 Worker 执行。
+ */
+export class WorkerLaunchSecurityError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(`[${code}] ${message}`);
+    this.code = code;
+    this.name = "WorkerLaunchSecurityError";
+  }
+}
+
 /** TASK-P1.57（B8）：零底线豁免的显式标注文案（豁免语义不变，只做标注）。 */
 export const BASELINE_EXEMPTION_SUMMARY_NOTE =
   "本合同无底线命令、底线判定未执行";
@@ -2451,6 +2464,42 @@ export class ContractOrchestrator {
 
       // A2: 非 SANDBOX_ENFORCED 合同不得进入 Worker 执行路径。
       assertContractControlModeEnforced(current, `run-worker:${contractId}`);
+
+      // CVE-INTERNAL-2024-001: Worker 启动前审批证明门禁
+      // 验证审批状态、审批者、审批时间和审批版本，防止客户端伪造状态绕过审批
+      if (current.approval.status !== "APPROVED") {
+        throw new WorkerLaunchSecurityError(
+          "APPROVAL_REQUIRED",
+          `Contract ${contractId} approval.status is ${current.approval.status}, not APPROVED`,
+        );
+      }
+
+      if (!current.approval.approved_by || current.approval.approved_by.trim() === "") {
+        throw new WorkerLaunchSecurityError(
+          "APPROVAL_PROOF_MISSING",
+          `Contract ${contractId} lacks approved_by; cannot verify approval origin`,
+        );
+      }
+
+      if (!current.approval.approved_at) {
+        throw new WorkerLaunchSecurityError(
+          "APPROVAL_TIMESTAMP_MISSING",
+          `Contract ${contractId} lacks approved_at timestamp`,
+        );
+      }
+
+      // 验证 approved_revision 与 contract_revision 一致性
+      // approved_revision 必须存在且 <= contract_revision（允许审批后发生 scope 变更）
+      if (
+        typeof current.approval.approved_revision !== "number" ||
+        current.approval.approved_revision > current.contract_revision
+      ) {
+        throw new WorkerLaunchSecurityError(
+          "APPROVAL_REVISION_MISMATCH",
+          `Contract ${contractId} approved_revision ${current.approval.approved_revision} does not match contract_revision ${current.contract_revision}`,
+        );
+      }
+
 
       // TASK-L.11：EXECUTING 内、T 段之前先跑设计步骤
       let activeDesignNote: DesignNote | undefined;
