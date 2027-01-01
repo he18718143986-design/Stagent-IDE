@@ -78,7 +78,7 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
     expect(spec.dockerArgs).toContain("/work/.git:rw,noexec,nosuid,nodev");
   });
 
-  function expectLinkedWorktreeCommonTmpfs(
+  function expectLinkedWorktreeGitfileTmpfs(
     fixture: ReturnType<typeof makeLinkedWorktree>,
   ) {
     const spec = resolveScopedMounts(fixture.worktreeRoot, [], {
@@ -88,37 +88,37 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
     expect(spec.gitTmpfsSkipReason).toBeUndefined();
     expect(spec.entries).toContainEqual({
       type: "tmpfs",
-      target: fixture.common,
+      target: "/work/.git",
       readonly: false,
     });
     const index = spec.dockerArgs.indexOf("--tmpfs");
     expect(index).toBeGreaterThanOrEqual(0);
     expect(spec.dockerArgs[index + 1]).toBe(
-      fixture.common + ":rw,noexec,nosuid,nodev",
+      "/work/.git:rw,noexec,nosuid,nodev",
     );
-    expect(spec.dockerArgs).not.toContain("/work/.git:rw,noexec,nosuid,nodev");
+    expect(spec.dockerArgs).toContain("/work/.git:rw,noexec,nosuid,nodev");
   }
 
-  it("linked worktree absolute gitdir resolves and masks the common .git directory", () => {
+  it("linked worktree absolute gitdir resolves, then masks the exposed .git gitfile", () => {
     const fixture = makeLinkedWorktree("absolute");
-    expectLinkedWorktreeCommonTmpfs(fixture);
+    expectLinkedWorktreeGitfileTmpfs(fixture);
   });
 
-  it("linked worktree relative gitdir resolves and masks the common .git directory", () => {
+  it("linked worktree relative gitdir resolves, then masks the exposed .git gitfile", () => {
     const fixture = makeLinkedWorktree("relative");
-    expectLinkedWorktreeCommonTmpfs(fixture);
+    expectLinkedWorktreeGitfileTmpfs(fixture);
   });
 
-  it("linked worktree gitfile stays read-only while the common .git directory is masked", () => {
+  it("linked worktree gitfile stays read-only while the container .git entry is masked", () => {
     const fixture = makeLinkedWorktree("absolute");
     const spec = resolveScopedMounts(fixture.worktreeRoot, [], {
       mode: "readonly_enforced",
     });
     expect(spec.dockerArgs).toContain(fixture.worktreeRoot + ":/work:ro");
-    expect(spec.dockerArgs).toContain(
+    expect(spec.dockerArgs).toContain("/work/.git:rw,noexec,nosuid,nodev");
+    expect(spec.dockerArgs).not.toContain(
       fixture.common + ":rw,noexec,nosuid,nodev",
     );
-    expect(spec.dockerArgs).not.toContain("/work/.git:rw,noexec,nosuid,nodev");
   });
 
   it("missing .git entry retains the default /work/.git tmpfs", () => {
@@ -282,7 +282,7 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
     );
   });
 
-  it("DockerContainerHost forwards the resolved common-gitdir tmpfs target", () => {
+  it("DockerContainerHost masks the linked-worktree .git entry, not the host common gitdir", () => {
     const fixture = makeLinkedWorktree();
     const host = new DockerContainerHost({
       probe: () => availableProbe,
@@ -302,7 +302,8 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
     );
     const index = args.indexOf("--tmpfs");
     expect(index).toBeGreaterThanOrEqual(0);
-    expect(args[index + 1]).toBe(fixture.common + ":rw,noexec,nosuid,nodev");
+    expect(args[index + 1]).toBe("/work/.git:rw,noexec,nosuid,nodev");
     expect(args).toContain(fixture.worktreeRoot + ":/work:ro");
+    expect(args).not.toContain(fixture.common + ":rw,noexec,nosuid,nodev");
   });
 });
