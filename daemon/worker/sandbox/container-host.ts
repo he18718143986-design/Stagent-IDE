@@ -682,7 +682,7 @@ export interface ScopedMountSpec {
   readonly placeholderPaths: readonly string[];
   /** 预生成的 docker run 挂载参数片段（`-v` 与 `--tmpfs` 参数列表） */
   readonly dockerArgs: readonly string[];
-  /** Legacy downgrade indicator; valid managed linked worktrees now mask their common .git directory. */
+  /** Legacy downgrade indicator; valid managed linked worktrees now mask the exposed .git gitfile entry. */
   readonly gitTmpfsSkippedDueToGitFile: boolean;
   /**
    * TASK-P1.38：跳过原因说明；未跳过时为 `undefined`。
