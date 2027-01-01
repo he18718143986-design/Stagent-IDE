@@ -78,7 +78,7 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
     expect(spec.dockerArgs).toContain("/work/.git:rw,noexec,nosuid,nodev");
   });
 
-  function expectLinkedWorktreeGitfileTmpfs(
+  function expectLinkedWorktreeGitfileMask(
     fixture: ReturnType<typeof makeLinkedWorktree>,
   ) {
     const spec = resolveScopedMounts(fixture.worktreeRoot, [], {
@@ -87,16 +87,13 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
     expect(spec.gitTmpfsSkippedDueToGitFile).toBe(false);
     expect(spec.gitTmpfsSkipReason).toBeUndefined();
     expect(spec.entries).toContainEqual({
-      type: "tmpfs",
+      type: "bind",
+      source: "/dev/null",
       target: "/work/.git",
-      readonly: false,
+      readonly: true,
     });
-    const index = spec.dockerArgs.indexOf("--tmpfs");
-    expect(index).toBeGreaterThanOrEqual(0);
-    expect(spec.dockerArgs[index + 1]).toBe(
-      "/work/.git:rw,noexec,nosuid,nodev",
-    );
-    expect(spec.dockerArgs).toContain("/work/.git:rw,noexec,nosuid,nodev");
+    expect(spec.dockerArgs).toContain("/dev/null:/work/.git:ro");
+    expect(spec.dockerArgs).not.toContain("/work/.git:rw,noexec,nosuid,nodev");
   }
 
   it("linked worktree absolute gitdir resolves, then masks the exposed .git gitfile", () => {
@@ -115,7 +112,7 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
       mode: "readonly_enforced",
     });
     expect(spec.dockerArgs).toContain(fixture.worktreeRoot + ":/work:ro");
-    expect(spec.dockerArgs).toContain("/work/.git:rw,noexec,nosuid,nodev");
+    expect(spec.dockerArgs).toContain("/dev/null:/work/.git:ro");
     expect(spec.dockerArgs).not.toContain(
       fixture.common + ":rw,noexec,nosuid,nodev",
     );
@@ -300,9 +297,7 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
       },
       "p138-linked-test",
     );
-    const index = args.indexOf("--tmpfs");
-    expect(index).toBeGreaterThanOrEqual(0);
-    expect(args[index + 1]).toBe("/work/.git:rw,noexec,nosuid,nodev");
+    expect(args).toContain("/dev/null:/work/.git:ro");
     expect(args).toContain(fixture.worktreeRoot + ":/work:ro");
     expect(args).not.toContain(fixture.common + ":rw,noexec,nosuid,nodev");
   });
