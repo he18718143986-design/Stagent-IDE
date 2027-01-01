@@ -106,9 +106,18 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
 
   it("reverse gitdir pointer cannot name a different worktree", () => {
     const fixture = makeLinkedWorktree();
+    const otherWorktreeGitFile = path.join(
+      fixture.repoRoot,
+      ".stagent",
+      "worktrees",
+      "other",
+      ".git",
+    );
+    fs.mkdirSync(path.dirname(otherWorktreeGitFile), { recursive: true });
+    fs.writeFileSync(otherWorktreeGitFile, "gitdir: unrelated\n");
     fs.writeFileSync(
       path.join(fixture.gitDir, "gitdir"),
-      path.join(fixture.repoRoot, ".stagent", "worktrees", "other", ".git") + "\n",
+      otherWorktreeGitFile + "\n",
     );
     expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(
       /reverse gitdir pointer does not match/i,

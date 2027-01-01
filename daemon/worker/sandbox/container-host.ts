@@ -995,6 +995,28 @@ function resolveGitMetadataTmpfsTarget(
     );
   }
 
+  // Do not accept symlinked components anywhere below the trusted common
+  // Git directory, even if their final realpath still happens to be inside it.
+  let gitDirComponent = commonGitDir;
+  for (const segment of gitDirRel.split(path.sep)) {
+    gitDirComponent = path.join(gitDirComponent, segment);
+    let componentStat: ReturnType<typeof fs.lstatSync>;
+    try {
+      componentStat = fs.lstatSync(gitDirComponent);
+    } catch (err) {
+      throw new SandboxRejectedError(
+        "MOUNT_SCOPE_INVALID",
+        "Linked worktree gitdir component cannot be inspected: " + String(err),
+      );
+    }
+    if (componentStat.isSymbolicLink() || !componentStat.isDirectory()) {
+      throw new SandboxRejectedError(
+        "MOUNT_SCOPE_INVALID",
+        "Linked worktree gitdir path contains a symlink or non-directory component",
+      );
+    }
+  }
+
   // Git stores a reverse pointer in <common-gitdir>/worktrees/<id>/gitdir.
   // Require it to resolve to this exact worktree .git file; otherwise reject
   // a stale or cross-linked admin directory.
