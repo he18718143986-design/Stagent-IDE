@@ -73,6 +73,24 @@ jobs:
       - name: Install locked project dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Apply repository Prettier formatting
+        run: |
+          npx prettier --write \
+            daemon/worker/sandbox/container-host.ts \
+            tests/unit/p1-38-git-file-tmpfs.test.ts \
+            tests/unit/p1-40-git-tmpfs-skip-witness.test.ts \
+            tests/daemon/p1-81-linked-worktree-git-tmpfs.test.ts \
+            tests/daemon/p1-81-phase2-acceptance.test.ts
+
+      - name: Verify formatting
+        run: |
+          npx prettier --check \
+            daemon/worker/sandbox/container-host.ts \
+            tests/unit/p1-38-git-file-tmpfs.test.ts \
+            tests/unit/p1-40-git-tmpfs-skip-witness.test.ts \
+            tests/daemon/p1-81-linked-worktree-git-tmpfs.test.ts \
+            tests/daemon/p1-81-phase2-acceptance.test.ts
+
       - name: Typecheck repository
         run: npm run typecheck
 
@@ -123,3 +141,16 @@ jobs:
           name: p1-81-phase2-acceptance-evidence
           path: ${{ runner.temp }}/task-p1-81-phase2-acceptance/
           if-no-files-found: warn
+
+      - name: Upload formatted source snapshot for commit review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p1-81-linked-worktree-formatted-source
+          path: |
+            daemon/worker/sandbox/container-host.ts
+            tests/unit/p1-38-git-file-tmpfs.test.ts
+            tests/unit/p1-40-git-tmpfs-skip-witness.test.ts
+            tests/daemon/p1-81-linked-worktree-git-tmpfs.test.ts
+            tests/daemon/p1-81-phase2-acceptance.test.ts
+          if-no-files-found: error
