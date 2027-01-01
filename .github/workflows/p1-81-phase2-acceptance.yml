@@ -156,7 +156,7 @@ jobs:
           if-no-files-found: error
 
       - name: Commit verified Prettier-formatted sources to repair branch
-        if: github.event_name == 'push' && github.ref == 'refs/heads/fix/linked-worktree-git-tmpfs-isolation-20270101'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/fix/linked-worktree-git-tmpfs-isolation-20270101') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'fix/linked-worktree-git-tmpfs-isolation-20270101')
         shell: bash
         run: |
           set -euo pipefail
