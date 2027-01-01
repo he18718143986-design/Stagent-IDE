@@ -1,6 +1,8 @@
 name: P1.81 Phase 2 Acceptance — Real Contract Full Chain
 
 on:
+  push:
+    branches: [fix/linked-worktree-git-tmpfs-isolation-20270101]
   pull_request:
     branches: [main]
     paths:
@@ -70,6 +72,9 @@ jobs:
 
       - name: Install locked project dependencies
         run: npm ci --no-audit --no-fund
+
+      - name: Run Git metadata resolver unit tests
+        run: npx vitest run tests/unit/p1-38-git-file-tmpfs.test.ts tests/unit/p1-40-git-tmpfs-skip-witness.test.ts --reporter=verbose
 
       - name: Pull digest-pinned acceptance images
         shell: bash

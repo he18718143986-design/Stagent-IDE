@@ -995,6 +995,32 @@ function resolveGitMetadataTmpfsTarget(
     );
   }
 
+  // Git stores a reverse pointer in <common-gitdir>/worktrees/<id>/gitdir.
+  // Require it to resolve to this exact worktree .git file; otherwise reject
+  // a stale or cross-linked admin directory.
+  const reverseGitDirLine = readSinglePath(
+    path.join(realGitDir, "gitdir"),
+    "Linked worktree reverse gitdir",
+  );
+  const reverseGitDirCandidate = path.resolve(realGitDir, reverseGitDirLine);
+  let resolvedReverseGitDir: string;
+  let realGitFile: string;
+  try {
+    resolvedReverseGitDir = fs.realpathSync(reverseGitDirCandidate);
+    realGitFile = fs.realpathSync(gitEntryPath);
+  } catch (err) {
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Linked worktree reverse gitdir pointer cannot be resolved: " + String(err),
+    );
+  }
+  if (resolvedReverseGitDir !== realGitFile) {
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Linked worktree reverse gitdir pointer does not match the worktree .git file",
+    );
+  }
+
   const commonDirFile = path.join(realGitDir, "commondir");
   const commonDirLine = readSinglePath(commonDirFile, "Linked worktree commondir");
   const commonDirCandidate = path.resolve(realGitDir, commonDirLine);

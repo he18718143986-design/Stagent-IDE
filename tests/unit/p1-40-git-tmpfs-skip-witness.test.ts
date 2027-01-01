@@ -41,6 +41,7 @@ describe("P1.40 linked-worktree Git tmpfs downgrade regression", () => {
     fs.writeFileSync(path.join(common, "HEAD"), "ref: refs/heads/main\n");
     fs.writeFileSync(path.join(common, "config"), "[core]\nrepositoryformatversion = 0\n");
     fs.writeFileSync(path.join(gitDir, "commondir"), "../..\n");
+    fs.writeFileSync(path.join(gitDir, "gitdir"), path.join(worktreeRoot, ".git") + "\n");
     fs.writeFileSync(path.join(worktreeRoot, ".git"), "gitdir: " + gitDir + "\n");
     return { worktreeRoot, common };
   }

@@ -33,6 +33,7 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
     fs.writeFileSync(path.join(common, "HEAD"), "ref: refs/heads/main\n");
     fs.writeFileSync(path.join(common, "config"), "[core]\n\trepositoryformatversion = 0\n");
     fs.writeFileSync(path.join(gitDir, "commondir"), "../..\n");
+    fs.writeFileSync(path.join(gitDir, "gitdir"), path.join(repoRoot, ".stagent", "worktrees", worktreeName, ".git") + "\n");
     return { common, gitDir };
   }
 
@@ -101,6 +102,17 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
     fs.rmSync(fixture.gitDir, { recursive: true, force: true });
     fs.symlinkSync(outside, fixture.gitDir, "dir");
     expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(/gitdir target is invalid/i);
+  });
+
+  it("reverse gitdir pointer cannot name a different worktree", () => {
+    const fixture = makeLinkedWorktree();
+    fs.writeFileSync(
+      path.join(fixture.gitDir, "gitdir"),
+      path.join(fixture.repoRoot, ".stagent", "worktrees", "other", ".git") + "\n",
+    );
+    expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(
+      /reverse gitdir pointer does not match/i,
+    );
   });
 
   it("commondir path escape is rejected", () => {
