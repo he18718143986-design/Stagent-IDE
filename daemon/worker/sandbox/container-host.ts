@@ -676,7 +676,7 @@ export interface ScopedMountSpec {
   readonly containerWorkRoot: string;
   /** 规范化后的授权可写相对路径列表（仅 scoped 模式有值；readonly_enforced 模式为空） */
   readonly writablePaths: readonly string[];
-  /** 挂载项清单（顺序保真：根只读 -> .git tmpfs 遮蔽（若未跳过）-> 各 writable_paths 读写） */
+  /** 挂载项清单（顺序保真：根只读 -> Git 元数据遮蔽 -> 各 writable_paths 读写） */
   readonly entries: readonly MountEntry[];
   /** 需要在宿主侧预创建 0 字节空占位文件的相对路径清单 */
   readonly placeholderPaths: readonly string[];
@@ -840,17 +840,26 @@ function hasPatternPathChars(str: string): boolean {
  * are resolved before its /work/.git entry is hidden. The host common .git
  * directory is never bind-mounted into the container. Unknown layouts fail closed.
  */
-function resolveGitMetadataTmpfsTarget(
+type GitMetadataMask =
+  | { readonly strategy: "tmpfs"; readonly target: string }
+  | { readonly strategy: "null-bind"; readonly target: string };
+
+function resolveGitMetadataMask(
   normalizedRoot: string,
   containerWorkRoot: string,
-): string {
+): GitMetadataMask {
   const gitEntryPath = path.join(normalizedRoot, ".git");
   let gitEntryStat: ReturnType<typeof fs.lstatSync>;
   try {
     gitEntryStat = fs.lstatSync(gitEntryPath);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return path.posix.join(containerWorkRoot, ".git");
+    if (code === "ENOENT") {
+      return {
+        strategy: "tmpfs",
+        target: path.posix.join(containerWorkRoot, ".git"),
+      };
+    }
     throw new SandboxRejectedError(
       "MOUNT_SCOPE_INVALID",
       "Git metadata entry cannot be inspected: " + String(err),
@@ -864,7 +873,10 @@ function resolveGitMetadataTmpfsTarget(
     );
   }
   if (gitEntryStat.isDirectory()) {
-    return path.posix.join(containerWorkRoot, ".git");
+    return {
+      strategy: "tmpfs",
+      target: path.posix.join(containerWorkRoot, ".git"),
+    };
   }
   if (!gitEntryStat.isFile() || gitEntryStat.size > 4096) {
     throw new SandboxRejectedError(
@@ -1110,10 +1122,10 @@ function resolveGitMetadataTmpfsTarget(
     }
   }
 
-  // commonGitDir is a host-side validation result, not a Docker mount
-  // destination. Only mask the .git entry reachable inside the worktree bind.
-  // This also avoids passing host drive-letter paths (for example C:\\...) as
-  // Linux container mountpoints on Windows hosts.
+  // The gitfile is a regular file, so a tmpfs directory cannot be mounted
+  // over it (Docker rejects the file/directory type mismatch). A read-only
+  // bind of /dev/null masks the pointer without exposing host Git metadata.
+  // The common Git directory is used only for validation and is never mounted.
   if (!path.isAbsolute(commonGitDir)) {
     throw new SandboxRejectedError(
       "MOUNT_SCOPE_INVALID",
@@ -1121,7 +1133,10 @@ function resolveGitMetadataTmpfsTarget(
     );
   }
 
-  return path.posix.join(containerWorkRoot, ".git");
+  return {
+    strategy: "null-bind",
+    target: path.posix.join(containerWorkRoot, ".git"),
+  };
 }
 
 export function resolveScopedMounts(
@@ -1299,25 +1314,36 @@ export function resolveScopedMounts(
   };
 
   // 2. Hide the worktree's Git metadata entry. For linked worktrees the
-  // gitfile chain is validated above, then the exposed /work/.git file is
-  // replaced by tmpfs. The host common .git directory is never mounted.
-  const gitTmpfsTarget = resolveGitMetadataTmpfsTarget(
-    normalizedRoot,
-    containerWorkRoot,
-  );
+  // gitfile chain is validated above, then /dev/null is read-only bound over
+  // /work/.git. Directory metadata uses tmpfs; host common .git is never mounted.
+  const gitMask = resolveGitMetadataMask(normalizedRoot, containerWorkRoot);
   const gitTmpfsSkippedDueToGitFile = false;
   const gitTmpfsSkipReason = undefined;
 
-  const entries: MountEntry[] = [
-    rootEntry,
-    { type: "tmpfs", target: gitTmpfsTarget, readonly: false },
-  ];
+  const entries: MountEntry[] = [rootEntry];
   const dockerArgs: string[] = [
     "-v",
     `${normalizedRoot}:${containerWorkRoot}:ro`,
-    "--tmpfs",
-    `${gitTmpfsTarget}:rw,noexec,nosuid,nodev`,
   ];
+  if (gitMask.strategy === "tmpfs") {
+    entries.push({
+      type: "tmpfs",
+      target: gitMask.target,
+      readonly: false,
+    });
+    dockerArgs.push(
+      "--tmpfs",
+      `${gitMask.target}:rw,noexec,nosuid,nodev`,
+    );
+  } else {
+    entries.push({
+      type: "bind",
+      source: "/dev/null",
+      target: gitMask.target,
+      readonly: true,
+    });
+    dockerArgs.push("-v", `/dev/null:${gitMask.target}:ro`);
+  }
   // 验收只读模式：严禁生成任何 :rw 挂载
   if (mode === "readonly_enforced") {
     return {
