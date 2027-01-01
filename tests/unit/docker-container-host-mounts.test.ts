@@ -146,7 +146,7 @@ describe("DockerContainerHost Mount Execution (TASK-P0.3b-2)", () => {
     // 2. /work/.git tmpfs 遮蔽（worktree 无 .git 文件 → 默认仍遮蔽；文件场景见 p1-38 专项）
     expect(args).toContain("--tmpfs");
     const tmpfsIdx = args.indexOf("--tmpfs");
-    expect(args[tmpfsIdx + 1]).toBe("/work/.git:rw,noexec,nosuid");
+    expect(args[tmpfsIdx + 1]).toBe("/work/.git:rw,noexec,nosuid,nodev");
 
     // 3. 授权文件独立 :rw 挂载
     expect(args).toContain(`${resolvedIndex}:/work/src/index.ts:rw`);
@@ -171,7 +171,7 @@ describe("DockerContainerHost Mount Execution (TASK-P0.3b-2)", () => {
     expect(args).toContain(`${resolvedWorktree}:/work:ro`);
     expect(args).toContain("--tmpfs");
     expect(args[args.indexOf("--tmpfs") + 1]).toBe(
-      "/work/.git:rw,noexec,nosuid",
+      "/work/.git:rw,noexec,nosuid,nodev",
     );
 
     // 不包含任何 :rw 挂载
