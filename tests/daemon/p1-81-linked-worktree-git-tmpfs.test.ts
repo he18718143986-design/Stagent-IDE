@@ -44,6 +44,7 @@ const INSPECT_SCRIPT = [
   'const path = require("node:path");',
   "const target = process.argv[1];",
   "const kind = process.argv[2];",
+  "const hostCommonGitDir = process.argv[3];",
   'const line = fs.readFileSync("/proc/self/mountinfo", "utf8").split(String.fromCharCode(10)).find((entry) => entry.split(" - ")[0].split(" ")[4] === target);',
   'if (!line) throw new Error("expected tmpfs mountpoint missing: " + target);',
   'const halves = line.split(" - ");',
@@ -55,13 +56,9 @@ const INSPECT_SCRIPT = [
   'if (!fs.statSync(target).isDirectory()) throw new Error("tmpfs target is not a directory");',
   'if (fs.existsSync(path.join(target, "HEAD")) || fs.existsSync(path.join(target, "objects"))) throw new Error("host Git metadata visible beneath tmpfs");',
   'const gitEntry = fs.lstatSync("/work/.git");',
-  'if (kind === "linked") {',
-  '  if (!gitEntry.isFile()) throw new Error("linked worktree .git gitfile was not retained");',
-  '  const pointer = fs.readFileSync("/work/.git", "utf8").trim();',
-  '  if (!pointer.startsWith("gitdir: ")) throw new Error("linked worktree gitfile is malformed");',
-  '  const gitdir = pointer.slice("gitdir: ".length);',
-  '  if (fs.existsSync(gitdir)) throw new Error("linked worktree gitdir remains visible through gitfile");',
-  '} else if (!gitEntry.isDirectory()) throw new Error("ordinary .git was not replaced by tmpfs");',
+  'if (!gitEntry.isDirectory()) throw new Error("worktree .git entry was not replaced by tmpfs");',
+  'if (fs.existsSync(path.join("/work/.git", "HEAD")) || fs.existsSync(path.join("/work/.git", "objects"))) throw new Error("Git metadata is visible beneath the masked .git entry");',
+  'if (kind === "linked" && hostCommonGitDir && fs.existsSync(hostCommonGitDir)) throw new Error("host common .git directory was mounted into the container");',
   'try { fs.writeFileSync("/work/__p181_readonly_probe", "must fail"); throw new Error("worktree root unexpectedly writable"); }',
   'catch (error) { if (!["EROFS", "EACCES", "EPERM"].includes(error.code)) throw error; }',
   'console.log(JSON.stringify({status:"PASS",kind,target,filesystem:"tmpfs",options:[...options]}));',
@@ -71,6 +68,7 @@ function runDockerMount(
   spec: ReturnType<typeof resolveScopedMounts>,
   target: string,
   kind: "ordinary" | "linked",
+  hostCommonGitDir?: string,
 ) {
   const args = [
     "run",
@@ -90,6 +88,7 @@ function runDockerMount(
     INSPECT_SCRIPT,
     target,
     kind,
+    ...(hostCommonGitDir ? [hostCommonGitDir] : []),
   ];
   return execFileSync("docker", args, {
     encoding: "utf8",
@@ -111,7 +110,7 @@ describe.skipIf(!ENABLED)(
       expect(evidence).toContain('"status":"PASS"');
     });
 
-    it("masks the real common .git directory for a linked worktree", () => {
+    it("masks the linked-worktree gitfile at /work/.git without mounting host common metadata", () => {
       const repoRoot = makeRealRepository("p181-linked-git-tmpfs-");
       const worktreeRoot = path.join(
         repoRoot,
@@ -130,10 +129,11 @@ describe.skipIf(!ENABLED)(
       });
       expect(spec.gitTmpfsSkippedDueToGitFile).toBe(false);
       expect(spec.gitTmpfsSkipReason).toBeUndefined();
-      expect(spec.dockerArgs).toContain(
+      expect(spec.dockerArgs).toContain("/work/.git:rw,noexec,nosuid,nodev");
+      expect(spec.dockerArgs).not.toContain(
         commonGitDir + ":rw,noexec,nosuid,nodev",
       );
-      const evidence = runDockerMount(spec, commonGitDir, "linked");
+      const evidence = runDockerMount(spec, "/work/.git", "linked", commonGitDir);
       expect(evidence).toContain('"status":"PASS"');
       expect(fs.existsSync(path.join(commonGitDir, "HEAD"))).toBe(true);
       expect(git(worktreeRoot, ["rev-parse", "--git-dir"])).toBeTruthy();
@@ -154,7 +154,8 @@ describe.skipIf(!ENABLED)(
               ["version", "--format", "{{.Server.Version}}"],
               { encoding: "utf8" },
             ).trim(),
-            common_git_dir_masked: true,
+            worktree_gitfile_masked_by_tmpfs: true,
+            host_common_git_dir_not_mounted: true,
             git_tmpfs_skipped_due_to_git_file: false,
             docker_output: evidence,
           },
