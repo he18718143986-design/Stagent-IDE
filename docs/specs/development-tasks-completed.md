@@ -29420,10 +29420,10 @@ contract:
   intent:
     title: "gitTmpfsSkipped Downgrade Log/Witness Remediation"
     description: >-
-      依据 P-447 台账：P1.38 方案 (i) 在宿主 .git 为文件时跳过 /work/.git tmpfs，但降级原先
-      只在 docker inspect HostConfig.Tmpfs=null 反证可见。本卡将 gitTmpfsSkippedDueToGitFile /
-      gitTmpfsSkipReason 写入运行期日志（appendDaemonLog）与派工见证（SandboxWitness /
-      sandboxWitnessSchema 可选字段），使事后审计可见。
+      历史 P1.38 方案 (i) 曾在宿主 .git 为文件时跳过 /work/.git tmpfs，并通过日志/见证记录降级。
+      修复 PR #13 将 managed linked worktree 的 gitfile → gitdir → reverse gitdir → commondir
+      解析为安全的 common .git tmpfs 遮蔽目标；有效 linked worktree 不再产生降级事件。
+      本卡原有日志与可选见证字段继续保留以兼容旧证据，不表示新执行仍应跳过遮蔽。
     risk_level: MEDIUM
   acceptance:
     - id: P140-P1
@@ -29492,10 +29492,10 @@ design:
   interfaces: []
   test_plan:
     - { acceptance_id: P140-P1, test_path: tests/unit/docs-check.test.ts, level: unit, debt: "直读结论属专项报告文档交付；门禁 npm run check:docs" }
-    - { acceptance_id: P140-P2, test_path: tests/unit/p1-40-git-tmpfs-skip-witness.test.ts, level: unit, case: "run scoped + .git file → appendDaemonLog receives skip record; outcome/witness carry fields" }
-    - { acceptance_id: P140-P2, test_path: tests/unit/p1-40-git-tmpfs-skip-witness.test.ts, level: unit, case: "evidence sandboxWitnessSchema keeps optional downgrade fields (no strip)" }
-    - { acceptance_id: P140-P3, test_path: tests/unit/p1-40-git-tmpfs-skip-witness.test.ts, level: unit, case: "scoped: emits gitTmpfsSkippedDueToGitFile + gitTmpfsSkipReason once" }
-    - { acceptance_id: P140-P3, test_path: tests/unit/p1-40-git-tmpfs-skip-witness.test.ts, level: unit, case: "directory: no log; tmpfs still present" }
+    - { acceptance_id: P140-P2, test_path: tests/unit/p1-40-git-tmpfs-skip-witness.test.ts, level: unit, case: "legacy downgrade logger remains truthful and backward compatible" }
+    - { acceptance_id: P140-P2, test_path: tests/unit/p1-40-git-tmpfs-skip-witness.test.ts, level: unit, case: "evidence schema remains backward compatible with old downgrade witness fields" }
+    - { acceptance_id: P140-P3, test_path: tests/unit/p1-40-git-tmpfs-skip-witness.test.ts, level: unit, case: "linked worktree is masked without emitting downgrade telemetry" }
+    - { acceptance_id: P140-P3, test_path: tests/unit/p1-40-git-tmpfs-skip-witness.test.ts, level: unit, case: "readonly_enforced also masks linked worktree metadata without downgrade" }
     - { acceptance_id: P140-P3, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, debt: "P1.38 挂载规格回归不削弱" }
     - { acceptance_id: P140-P4, test_path: tests/unit/docs-check.test.ts, level: unit, debt: "专项报告文档交付；门禁 npm run check:docs" }
     - { acceptance_id: P140-P5, test_path: tests/unit/docs-check.test.ts, level: unit, debt: "ledger L155 核销属文档交付；门禁 npm run check:docs" }
@@ -29872,14 +29872,14 @@ design:
   interfaces: []
   test_plan:
     - { acceptance_id: P138-P1, test_path: tests/unit/docs-check.test.ts, level: unit, debt: "专项报告 §1 直读挂载构造链路属文档交付，已随 #591 交付、完工回写 P-444 同步；门禁为 npm run check:docs，不写成产品行为 it()" }
-    - { acceptance_id: P138-P2, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "scoped: .git file → no /work/.git tmpfs; downgrade recorded" }
-    - { acceptance_id: P138-P2, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "readonly_enforced: .git file → no /work/.git tmpfs; downgrade recorded" }
-    - { acceptance_id: P138-P2, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "injectable hostGitEntryKind=file skips without touching disk .git" }
-    - { acceptance_id: P138-P2, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "buildArgs scoped with .git file does not emit conflicting --tmpfs" }
-    - { acceptance_id: P138-P3, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "scoped: .git directory → tmpfs still present" }
-    - { acceptance_id: P138-P3, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "scoped: .git absent → tmpfs still present (legacy fixture behavior)" }
-    - { acceptance_id: P138-P3, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "readonly_enforced: .git directory → tmpfs still present, no :rw binds" }
-    - { acceptance_id: P138-P3, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "buildArgs scoped with .git directory still emits --tmpfs (regression)" }
+    - { acceptance_id: P138-P2, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "linked worktree absolute gitdir resolves and masks the common .git directory" }
+    - { acceptance_id: P138-P2, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "linked worktree relative gitdir resolves and masks the common .git directory" }
+    - { acceptance_id: P138-P2, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "linked worktree gitfile stays read-only while the common .git directory is masked" }
+    - { acceptance_id: P138-P2, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "DockerContainerHost forwards the resolved common-gitdir tmpfs target" }
+    - { acceptance_id: P138-P3, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "ordinary repository keeps tmpfs at /work/.git" }
+    - { acceptance_id: P138-P3, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "missing .git entry retains the default /work/.git tmpfs" }
+    - { acceptance_id: P138-P3, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "DockerContainerHost ordinary repository uses a read-only root and .git tmpfs" }
+    - { acceptance_id: P138-P3, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "malformed gitfile is rejected" }
     - { acceptance_id: P138-P3, test_path: tests/unit/container-mount-scope.test.ts, level: unit, case: "正确生成 scoped 模式挂载规格：根目录 :ro + 授权路径逐项 :rw + .git 遮蔽" }
     - { acceptance_id: P138-P3, test_path: tests/unit/docker-container-host-mounts.test.ts, level: unit, case: "P03B2-P1: buildArgs 在 scoped 模式生成根 :ro、.git tmpfs 遮蔽与独立 :rw 挂载" }
     - { acceptance_id: P138-P4, test_path: tests/unit/docs-check.test.ts, level: unit, debt: "ledger L150 核销与 L149 更正描述、专项报告登记属文档交付，已随 #591 交付、完工回写 P-444 同步；门禁为 npm run check:docs，不写成产品行为 it()" }
