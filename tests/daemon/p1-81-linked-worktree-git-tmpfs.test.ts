@@ -51,7 +51,7 @@ const INSPECT_SCRIPT = [
   'if (halves.length !== 2) throw new Error("malformed mountinfo entry: " + line);',
   'const before = halves[0].split(" ");',
   'const after = halves[1].split(" ");',
-  'const filesystem = after[0];',
+  "const filesystem = after[0];",
   'const options = new Set([...(before[5] || "").split(","), ...(after.slice(2).join(" ").split(","))]);',
   'const gitEntry = fs.lstatSync("/work/.git");',
   'if (kind === "linked") {',
@@ -59,12 +59,12 @@ const INSPECT_SCRIPT = [
   '  if (!options.has("ro")) throw new Error("linked worktree .git mask is not read-only: " + line);',
   '  if (fs.readFileSync("/work/.git").length !== 0) throw new Error("linked worktree .git mask unexpectedly exposes pointer contents");',
   '  if (hostCommonGitDir && fs.existsSync(hostCommonGitDir)) throw new Error("host common .git directory was mounted into the container");',
-  '} else {',
+  "} else {",
   '  if (filesystem !== "tmpfs") throw new Error("ordinary Git metadata target is not tmpfs: " + line);',
   '  for (const required of ["rw", "noexec", "nosuid", "nodev"]) if (!options.has(required)) throw new Error("tmpfs missing " + required + ": " + line);',
   '  if (!gitEntry.isDirectory()) throw new Error("ordinary .git was not replaced by tmpfs");',
   '  if (fs.existsSync(path.join("/work/.git", "HEAD")) || fs.existsSync(path.join("/work/.git", "objects"))) throw new Error("host Git metadata visible beneath tmpfs");',
-  '}',
+  "}",
   'try { fs.writeFileSync("/work/__p181_readonly_probe", "must fail"); throw new Error("worktree root unexpectedly writable"); }',
   'catch (error) { if (!["EROFS", "EACCES", "EPERM"].includes(error.code)) throw error; }',
   'console.log(JSON.stringify({status:"PASS",kind,target,filesystem,options:[...options],git_entry_kind:gitEntry.isCharacterDevice() ? "char-device" : "directory"}));',
@@ -139,7 +139,12 @@ describe.skipIf(!ENABLED)(
       expect(spec.dockerArgs).not.toContain(
         commonGitDir + ":rw,noexec,nosuid,nodev",
       );
-      const evidence = runDockerMount(spec, "/work/.git", "linked", commonGitDir);
+      const evidence = runDockerMount(
+        spec,
+        "/work/.git",
+        "linked",
+        commonGitDir,
+      );
       expect(evidence).toContain('"status":"PASS"');
       expect(fs.existsSync(path.join(commonGitDir, "HEAD"))).toBe(true);
       expect(git(worktreeRoot, ["rev-parse", "--git-dir"])).toBeTruthy();

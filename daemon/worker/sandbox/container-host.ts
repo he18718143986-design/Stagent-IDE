@@ -1331,10 +1331,7 @@ export function resolveScopedMounts(
       target: gitMask.target,
       readonly: false,
     });
-    dockerArgs.push(
-      "--tmpfs",
-      `${gitMask.target}:rw,noexec,nosuid,nodev`,
-    );
+    dockerArgs.push("--tmpfs", `${gitMask.target}:rw,noexec,nosuid,nodev`);
   } else {
     entries.push({
       type: "bind",
