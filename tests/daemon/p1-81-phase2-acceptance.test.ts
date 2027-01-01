@@ -42,7 +42,7 @@ const ENABLED = process.env["P1_81_PHASE2_ACCEPTANCE"] === "1";
 const NODE_IMAGE =
   "node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070";
 const VERIFICATION_IMAGE =
-  "ghcr.io/he18718143986-design/ide-verification@sha256:d677e96ebeabcf4d07aefbe143d59b611a693232ccb8a8cb05c4e68638708ead";
+  "ghcr.io/he18718143986-design/ide-verification@sha256:0b3522c9dc931ee02840df055e9b3b3965bc2ef4e47d7b6788fe0588f0b131f8";
 
 const ACCEPTANCE_ID = "ac-login";
 const OBLIGATION_PATH = `tests/stagent/${ACCEPTANCE_ID}.test.ts`;

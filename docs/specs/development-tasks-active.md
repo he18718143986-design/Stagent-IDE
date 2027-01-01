@@ -2909,7 +2909,7 @@ governance:
     - { ref: "daemon/worker/sandbox/container-host.ts:166-175", note: "P-541 实读 · ContainerHostPort.run" }
     - { ref: "daemon/worker/cli-host/docker-container-host.ts:338-358", note: "P-541 实读 · --network / --cap-drop ALL / no-new-privileges / pids 限制" }
     - { ref: "daemon/baseline/os-sandbox.ts:50-74", note: "P-541 实读 · macOS 26.6 含 deny 配置应用失败（退出码 71）注释；已知限制" }
-    - { ref: "daemon/server.ts:786-809", note: "P-552 实现 · STAGENT_VERIFICATION_IMAGE 只接受完整 GHCR sha256 digest；与 OpenHands Worker 镜像分离" }
+    - { ref: "daemon/composition/daemon-services.ts:235-267", note: "P-552 实现 · STAGENT_VERIFICATION_IMAGE 只接受完整 GHCR sha256 digest；与 OpenHands Worker 镜像分离" }
     - { ref: "daemon/worker/sandbox/verification-container-runner.ts:41-283", note: "P-552 实现 · secretFiles、禁网、Stagent CLI 容器路径、缺宿主 BLOCKED；Git/playtest 限制显式阻断" }
     - { ref: "Dockerfile.verification:1-30", note: "P-552 实现 · Node/npm/Git/tsx/Vitest Linux ARM64 依赖，package manifests 精确摘要门控" }
   non_goals:
@@ -3372,7 +3372,7 @@ governance:
   depends_on: []
   code_facts:
     - { ref: "daemon/http/contract-routes.ts:92-140", note: "P-551 实读 · 路由风格先例" }
-    - { ref: "daemon/server.ts:6966-6976", note: "P-551 实读 · /api/contracts 前缀 + isAuthorized 挂载" }
+    - { ref: "daemon/http/http-router.ts:540-550", note: "P-551 实读 · /api/contracts 前缀 + isAuthorized 挂载" }
     - { ref: "daemon/mcp/gateway.ts:765-800", note: "P-551 实读 · 工具定义列表" }
     - { ref: "daemon/mcp/gateway.ts:857-870", note: "P-551 实读 · 工具分派 switch" }
     - { ref: "daemon/mcp/gateway.ts:156-160", note: "P-551 实读 · mainRepoRootOf 反推主仓库根" }
