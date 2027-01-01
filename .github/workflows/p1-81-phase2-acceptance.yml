@@ -73,6 +73,12 @@ jobs:
       - name: Install locked project dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Typecheck repository
+        run: npm run typecheck
+
+      - name: Lint Git metadata isolation changes
+        run: npx eslint daemon/worker/sandbox/container-host.ts tests/unit/p1-38-git-file-tmpfs.test.ts tests/unit/p1-40-git-tmpfs-skip-witness.test.ts tests/daemon/p1-81-linked-worktree-git-tmpfs.test.ts tests/daemon/p1-81-phase2-acceptance.test.ts
+
       - name: Run Git metadata resolver unit tests
         run: npx vitest run tests/unit/p1-38-git-file-tmpfs.test.ts tests/unit/p1-40-git-tmpfs-skip-witness.test.ts --reporter=verbose
 
