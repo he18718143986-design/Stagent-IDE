@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - "tests/daemon/p1-81-phase2-acceptance.test.ts"
+      - "tests/daemon/p1-81-linked-worktree-git-tmpfs.test.ts"
+      - "tests/unit/p1-38-git-file-tmpfs.test.ts"
+      - "tests/unit/p1-40-git-tmpfs-skip-witness.test.ts"
       - "daemon/**"
       - ".github/workflows/p1-81-phase2-acceptance.yml"
   workflow_dispatch:
@@ -81,6 +84,19 @@ jobs:
           docker image inspect "$NODE_IMAGE" --format '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}'
           docker image inspect "$OPENHANDS_IMAGE" --format '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}'
           docker image inspect "$VERIFICATION_IMAGE" --format '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}'
+ 
+      - name: Verify Git metadata tmpfs with real Docker (Linux ARM64)
+        env:
+          P1_81_LINKED_WORKTREE_GIT_TMPFS: "1"
+        run: npx vitest run tests/daemon/p1-81-linked-worktree-git-tmpfs.test.ts --reporter=verbose
+
+      - name: Upload Git metadata tmpfs evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p1-81-linked-worktree-git-tmpfs-evidence
+          path: ${{ runner.temp }}/task-p1-81-linked-worktree-git-tmpfs/
+          if-no-files-found: warn
 
       - name: Run P1.81 Phase 2 real contract acceptance (gate enabled)
         env:
