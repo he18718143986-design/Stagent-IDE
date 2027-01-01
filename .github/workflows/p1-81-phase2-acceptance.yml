@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: p1-81-phase2-acceptance-${{ github.event.pull_request.number || github.ref }}
@@ -154,3 +154,23 @@ jobs:
             tests/daemon/p1-81-linked-worktree-git-tmpfs.test.ts
             tests/daemon/p1-81-phase2-acceptance.test.ts
           if-no-files-found: error
+
+      - name: Commit verified Prettier-formatted sources to repair branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/fix/linked-worktree-git-tmpfs-isolation-20270101'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add \
+            daemon/worker/sandbox/container-host.ts \
+            tests/unit/p1-38-git-file-tmpfs.test.ts \
+            tests/unit/p1-40-git-tmpfs-skip-witness.test.ts \
+            tests/daemon/p1-81-linked-worktree-git-tmpfs.test.ts \
+            tests/daemon/p1-81-phase2-acceptance.test.ts
+          if git diff --cached --quiet; then
+            echo "Formatted source already matches HEAD"
+            exit 0
+          fi
+          git commit -m "style(sandbox): format linked-worktree Git tmpfs repair"
+          git push origin "HEAD:${GITHUB_REF#refs/heads/}"
