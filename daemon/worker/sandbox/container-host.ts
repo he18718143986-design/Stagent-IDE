@@ -858,7 +858,10 @@ function resolveGitMetadataTmpfsTarget(
   }
 
   if (gitEntryStat.isSymbolicLink()) {
-    throw new SandboxRejectedError("MOUNT_SCOPE_INVALID", "Worktree .git entry must not be a symlink");
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Worktree .git entry must not be a symlink",
+    );
   }
   if (gitEntryStat.isDirectory()) {
     return path.posix.join(containerWorkRoot, ".git");
@@ -873,7 +876,10 @@ function resolveGitMetadataTmpfsTarget(
   const readSinglePath = (filePath: string, label: string): string => {
     let fd: number;
     try {
-      fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+      fd = fs.openSync(
+        filePath,
+        fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
+      );
     } catch (err) {
       throw new SandboxRejectedError(
         "MOUNT_SCOPE_INVALID",
@@ -890,10 +896,15 @@ function resolveGitMetadataTmpfsTarget(
       }
       const raw = fs.readFileSync(fd, "utf8");
       if (raw.includes("\0")) {
-        throw new SandboxRejectedError("MOUNT_SCOPE_INVALID", label + " contains a NUL byte");
+        throw new SandboxRejectedError(
+          "MOUNT_SCOPE_INVALID",
+          label + " contains a NUL byte",
+        );
       }
       const normalized = raw.replace(/\r\n/g, "\n");
-      const line = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
+      const line = normalized.endsWith("\n")
+        ? normalized.slice(0, -1)
+        : normalized;
       if (line.length === 0 || line.includes("\n")) {
         throw new SandboxRejectedError(
           "MOUNT_SCOPE_INVALID",
@@ -910,7 +921,10 @@ function resolveGitMetadataTmpfsTarget(
   const gitFileMatch = /^gitdir:\s+(.+)$/.exec(gitFileLine);
   const gitDirPointer = gitFileMatch?.[1]?.trim();
   if (!gitDirPointer) {
-    throw new SandboxRejectedError("MOUNT_SCOPE_INVALID", "Worktree .git file has an invalid gitdir pointer");
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Worktree .git file has an invalid gitdir pointer",
+    );
   }
 
   const inferredRepoRoot = inferDaemonRepoRootFromWorktree(normalizedRoot);
@@ -1033,7 +1047,8 @@ function resolveGitMetadataTmpfsTarget(
   } catch (err) {
     throw new SandboxRejectedError(
       "MOUNT_SCOPE_INVALID",
-      "Linked worktree reverse gitdir pointer cannot be resolved: " + String(err),
+      "Linked worktree reverse gitdir pointer cannot be resolved: " +
+        String(err),
     );
   }
   if (resolvedReverseGitDir !== realGitFile) {
@@ -1044,7 +1059,10 @@ function resolveGitMetadataTmpfsTarget(
   }
 
   const commonDirFile = path.join(realGitDir, "commondir");
-  const commonDirLine = readSinglePath(commonDirFile, "Linked worktree commondir");
+  const commonDirLine = readSinglePath(
+    commonDirFile,
+    "Linked worktree commondir",
+  );
   const commonDirCandidate = path.resolve(realGitDir, commonDirLine);
   let resolvedCommonDir: string;
   try {
@@ -1075,7 +1093,10 @@ function resolveGitMetadataTmpfsTarget(
     } catch (err) {
       throw new SandboxRejectedError(
         "MOUNT_SCOPE_INVALID",
-        "Managed repository Git metadata is incomplete (" + entry[0] + "): " + String(err),
+        "Managed repository Git metadata is incomplete (" +
+          entry[0] +
+          "): " +
+          String(err),
       );
     }
     if (
@@ -1280,11 +1301,17 @@ export function resolveScopedMounts(
 
   // 2. Hide the complete Git metadata boundary. A linked worktree uses a
   // gitfile, so its owning repository .git directory is mounted as tmpfs.
-  const gitTmpfsTarget = resolveGitMetadataTmpfsTarget(normalizedRoot, containerWorkRoot);
+  const gitTmpfsTarget = resolveGitMetadataTmpfsTarget(
+    normalizedRoot,
+    containerWorkRoot,
+  );
   const gitTmpfsSkippedDueToGitFile = false;
   const gitTmpfsSkipReason = undefined;
 
-  const entries: MountEntry[] = [rootEntry, { type: "tmpfs", target: gitTmpfsTarget, readonly: false }];
+  const entries: MountEntry[] = [
+    rootEntry,
+    { type: "tmpfs", target: gitTmpfsTarget, readonly: false },
+  ];
   const dockerArgs: string[] = [
     "-v",
     `${normalizedRoot}:${containerWorkRoot}:ro`,

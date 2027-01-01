@@ -67,13 +67,29 @@ const INSPECT_SCRIPT = [
   'console.log(JSON.stringify({status:"PASS",kind,target,filesystem:"tmpfs",options:[...options]}));',
 ].join("\n");
 
-function runDockerMount(spec: ReturnType<typeof resolveScopedMounts>, target: string, kind: "ordinary" | "linked") {
+function runDockerMount(
+  spec: ReturnType<typeof resolveScopedMounts>,
+  target: string,
+  kind: "ordinary" | "linked",
+) {
   const args = [
-    "run", "--rm", "--network", "none",
-    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+    "run",
+    "--rm",
+    "--network",
+    "none",
+    "--cap-drop",
+    "ALL",
+    "--security-opt",
+    "no-new-privileges",
     ...spec.dockerArgs,
-    "-w", "/work",
-    NODE_IMAGE, "node", "-e", INSPECT_SCRIPT, target, kind,
+    "-w",
+    "/work",
+    NODE_IMAGE,
+    "node",
+    "-e",
+    INSPECT_SCRIPT,
+    target,
+    kind,
   ];
   return execFileSync("docker", args, {
     encoding: "utf8",
@@ -82,48 +98,70 @@ function runDockerMount(spec: ReturnType<typeof resolveScopedMounts>, target: st
   }).trim();
 }
 
-describe.skipIf(!ENABLED)("P1.81 Linux ARM64 real Docker Git metadata tmpfs", () => {
-  it("masks ordinary repository .git using /work/.git tmpfs", () => {
-    const repoRoot = makeRealRepository("p181-ordinary-git-tmpfs-");
-    const spec = resolveScopedMounts(repoRoot, [], { mode: "readonly_enforced" });
-    expect(spec.dockerArgs).toContain("/work/.git:rw,noexec,nosuid,nodev");
-    const evidence = runDockerMount(spec, "/work/.git", "ordinary");
-    expect(evidence).toContain('"status":"PASS"');
-  });
+describe.skipIf(!ENABLED)(
+  "P1.81 Linux ARM64 real Docker Git metadata tmpfs",
+  () => {
+    it("masks ordinary repository .git using /work/.git tmpfs", () => {
+      const repoRoot = makeRealRepository("p181-ordinary-git-tmpfs-");
+      const spec = resolveScopedMounts(repoRoot, [], {
+        mode: "readonly_enforced",
+      });
+      expect(spec.dockerArgs).toContain("/work/.git:rw,noexec,nosuid,nodev");
+      const evidence = runDockerMount(spec, "/work/.git", "ordinary");
+      expect(evidence).toContain('"status":"PASS"');
+    });
 
-  it("masks the real common .git directory for a linked worktree", () => {
-    const repoRoot = makeRealRepository("p181-linked-git-tmpfs-");
-    const worktreeRoot = path.join(repoRoot, ".stagent", "worktrees", "task-linked");
-    fs.mkdirSync(path.dirname(worktreeRoot), { recursive: true });
-    git(repoRoot, ["worktree", "add", "--detach", worktreeRoot, "HEAD"]);
-    const commonGitDir = fs.realpathSync(path.join(repoRoot, ".git"));
-    const gitfile = fs.readFileSync(path.join(worktreeRoot, ".git"), "utf8");
-    expect(gitfile.trim()).toMatch(/^gitdir:\s+/);
+    it("masks the real common .git directory for a linked worktree", () => {
+      const repoRoot = makeRealRepository("p181-linked-git-tmpfs-");
+      const worktreeRoot = path.join(
+        repoRoot,
+        ".stagent",
+        "worktrees",
+        "task-linked",
+      );
+      fs.mkdirSync(path.dirname(worktreeRoot), { recursive: true });
+      git(repoRoot, ["worktree", "add", "--detach", worktreeRoot, "HEAD"]);
+      const commonGitDir = fs.realpathSync(path.join(repoRoot, ".git"));
+      const gitfile = fs.readFileSync(path.join(worktreeRoot, ".git"), "utf8");
+      expect(gitfile.trim()).toMatch(/^gitdir:\s+/);
 
-    const spec = resolveScopedMounts(worktreeRoot, [], { mode: "readonly_enforced" });
-    expect(spec.gitTmpfsSkippedDueToGitFile).toBe(false);
-    expect(spec.gitTmpfsSkipReason).toBeUndefined();
-    expect(spec.dockerArgs).toContain(commonGitDir + ":rw,noexec,nosuid,nodev");
-    const evidence = runDockerMount(spec, commonGitDir, "linked");
-    expect(evidence).toContain('"status":"PASS"');
-    expect(fs.existsSync(path.join(commonGitDir, "HEAD"))).toBe(true);
-    expect(git(worktreeRoot, ["rev-parse", "--git-dir"])).toBeTruthy();
+      const spec = resolveScopedMounts(worktreeRoot, [], {
+        mode: "readonly_enforced",
+      });
+      expect(spec.gitTmpfsSkippedDueToGitFile).toBe(false);
+      expect(spec.gitTmpfsSkipReason).toBeUndefined();
+      expect(spec.dockerArgs).toContain(
+        commonGitDir + ":rw,noexec,nosuid,nodev",
+      );
+      const evidence = runDockerMount(spec, commonGitDir, "linked");
+      expect(evidence).toContain('"status":"PASS"');
+      expect(fs.existsSync(path.join(commonGitDir, "HEAD"))).toBe(true);
+      expect(git(worktreeRoot, ["rev-parse", "--git-dir"])).toBeTruthy();
 
-    const outDir = path.join(
-      process.env["RUNNER_TEMP"] ?? os.tmpdir(),
-      "task-p1-81-linked-worktree-git-tmpfs",
-    );
-    fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(outDir, "evidence.json"),
-      JSON.stringify({
-        status: "PASS",
-        architecture: process.arch,
-        docker_server: execFileSync("docker", ["version", "--format", "{{.Server.Version}}"], { encoding: "utf8" }).trim(),
-        common_git_dir_masked: true,
-        git_tmpfs_skipped_due_to_git_file: false,
-        docker_output: evidence,
-      }, null, 2) + "\n",
-    );
-  });
-});
+      const outDir = path.join(
+        process.env["RUNNER_TEMP"] ?? os.tmpdir(),
+        "task-p1-81-linked-worktree-git-tmpfs",
+      );
+      fs.mkdirSync(outDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(outDir, "evidence.json"),
+        JSON.stringify(
+          {
+            status: "PASS",
+            architecture: process.arch,
+            docker_server: execFileSync(
+              "docker",
+              ["version", "--format", "{{.Server.Version}}"],
+              { encoding: "utf8" },
+            ).trim(),
+            common_git_dir_masked: true,
+            git_tmpfs_skipped_due_to_git_file: false,
+            docker_output: evidence,
+          },
+          null,
+          2,
+        ) + "\n",
+      );
+    });
+  },
+);

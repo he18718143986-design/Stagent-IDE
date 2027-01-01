@@ -33,16 +33,30 @@ describe("P1.40 linked-worktree Git tmpfs downgrade regression", () => {
     const repoRoot = path.join(tmpDir, "repo");
     const common = path.join(repoRoot, ".git");
     const gitDir = path.join(common, "worktrees", "task-p140");
-    const worktreeRoot = path.join(repoRoot, ".stagent", "worktrees", "task-p140");
+    const worktreeRoot = path.join(
+      repoRoot,
+      ".stagent",
+      "worktrees",
+      "task-p140",
+    );
     fs.mkdirSync(path.join(common, "objects"), { recursive: true });
     fs.mkdirSync(path.join(common, "refs"), { recursive: true });
     fs.mkdirSync(gitDir, { recursive: true });
     fs.mkdirSync(worktreeRoot, { recursive: true });
     fs.writeFileSync(path.join(common, "HEAD"), "ref: refs/heads/main\n");
-    fs.writeFileSync(path.join(common, "config"), "[core]\nrepositoryformatversion = 0\n");
+    fs.writeFileSync(
+      path.join(common, "config"),
+      "[core]\nrepositoryformatversion = 0\n",
+    );
     fs.writeFileSync(path.join(gitDir, "commondir"), "../..\n");
-    fs.writeFileSync(path.join(gitDir, "gitdir"), path.join(worktreeRoot, ".git") + "\n");
-    fs.writeFileSync(path.join(worktreeRoot, ".git"), "gitdir: " + gitDir + "\n");
+    fs.writeFileSync(
+      path.join(gitDir, "gitdir"),
+      path.join(worktreeRoot, ".git") + "\n",
+    );
+    fs.writeFileSync(
+      path.join(worktreeRoot, ".git"),
+      "gitdir: " + gitDir + "\n",
+    );
     return { worktreeRoot, common };
   }
 
@@ -51,16 +65,26 @@ describe("P1.40 linked-worktree Git tmpfs downgrade regression", () => {
     const spec = resolveScopedMounts(fixture.worktreeRoot, []);
     expect(spec.gitTmpfsSkippedDueToGitFile).toBe(false);
     expect(spec.gitTmpfsSkipReason).toBeUndefined();
-    expect(spec.entries.some((entry) => entry.type === "tmpfs" && entry.target === fixture.common)).toBe(true);
+    expect(
+      spec.entries.some(
+        (entry) => entry.type === "tmpfs" && entry.target === fixture.common,
+      ),
+    ).toBe(true);
     expect(captured).toHaveLength(0);
   });
 
   it("readonly_enforced also masks linked worktree metadata without downgrade", () => {
     const fixture = makeLinkedWorktree();
-    const spec = resolveScopedMounts(fixture.worktreeRoot, [], { mode: "readonly_enforced" });
+    const spec = resolveScopedMounts(fixture.worktreeRoot, [], {
+      mode: "readonly_enforced",
+    });
     expect(spec.gitTmpfsSkippedDueToGitFile).toBe(false);
     expect(spec.gitTmpfsSkipReason).toBeUndefined();
-    expect(spec.entries).toContainEqual({ type: "tmpfs", target: fixture.common, readonly: false });
+    expect(spec.entries).toContainEqual({
+      type: "tmpfs",
+      target: fixture.common,
+      readonly: false,
+    });
     expect(captured).toHaveLength(0);
   });
 
@@ -87,13 +111,24 @@ describe("P1.40 linked-worktree Git tmpfs downgrade regression", () => {
   });
 
   it("sandboxWitness preserves legacy downgrade fields when a legacy host reports them", () => {
-    const host = { kind: "docker/test", isAvailable: () => true, run: async () => { throw new Error("unused"); } };
+    const host = {
+      kind: "docker/test",
+      isAvailable: () => true,
+      run: async () => {
+        throw new Error("unused");
+      },
+    };
     const witness = sandboxWitness(
       host,
       { worktreeRoot: "/tmp/wt", argv: ["true"], mountMode: "scoped" },
       {
-        exitCode: 0, stdout: "", stderr: "", via: "exit", durationMs: 12,
-        mountMode: "scoped", mountCount: 2,
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+        via: "exit",
+        durationMs: 12,
+        mountMode: "scoped",
+        mountCount: 2,
         gitTmpfsSkippedDueToGitFile: true,
         gitTmpfsSkipReason: GIT_TMPFS_SKIP_REASON_GIT_FILE,
       },

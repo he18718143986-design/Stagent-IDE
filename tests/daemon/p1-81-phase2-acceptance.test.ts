@@ -729,7 +729,9 @@ integrationDescribe(
       void ancestor;
 
       const evidence = executed.body.evidence;
-      expect(evidence.sandbox_witness?.gitTmpfsSkippedDueToGitFile).toBeUndefined();
+      expect(
+        evidence.sandbox_witness?.gitTmpfsSkippedDueToGitFile,
+      ).toBeUndefined();
       expect(evidence.sandbox_witness?.gitTmpfsSkipReason).toBeUndefined();
       expect(evidence.signature).toBeDefined();
       expect(verifyEvidenceSignature(evidence, evidence.signature!).valid).toBe(

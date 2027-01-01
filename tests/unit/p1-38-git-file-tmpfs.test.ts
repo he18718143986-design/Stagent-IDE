@@ -31,29 +31,50 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
     fs.mkdirSync(path.join(common, "refs"), { recursive: true });
     fs.mkdirSync(gitDir, { recursive: true });
     fs.writeFileSync(path.join(common, "HEAD"), "ref: refs/heads/main\n");
-    fs.writeFileSync(path.join(common, "config"), "[core]\n\trepositoryformatversion = 0\n");
+    fs.writeFileSync(
+      path.join(common, "config"),
+      "[core]\n\trepositoryformatversion = 0\n",
+    );
     fs.writeFileSync(path.join(gitDir, "commondir"), "../..\n");
-    fs.writeFileSync(path.join(gitDir, "gitdir"), path.join(repoRoot, ".stagent", "worktrees", worktreeName, ".git") + "\n");
+    fs.writeFileSync(
+      path.join(gitDir, "gitdir"),
+      path.join(repoRoot, ".stagent", "worktrees", worktreeName, ".git") + "\n",
+    );
     return { common, gitDir };
   }
 
   function makeLinkedWorktree(pointer: "absolute" | "relative" = "absolute") {
     const repoRoot = path.join(tmpDir, "repo");
-    const worktreeRoot = path.join(repoRoot, ".stagent", "worktrees", "task-test");
+    const worktreeRoot = path.join(
+      repoRoot,
+      ".stagent",
+      "worktrees",
+      "task-test",
+    );
     fs.mkdirSync(path.join(worktreeRoot, "src"), { recursive: true });
     const { common, gitDir } = makeCommonGitDir(repoRoot);
-    const gitPointer = pointer === "absolute" ? gitDir : path.relative(worktreeRoot, gitDir);
-    fs.writeFileSync(path.join(worktreeRoot, ".git"), "gitdir: " + gitPointer + "\n");
+    const gitPointer =
+      pointer === "absolute" ? gitDir : path.relative(worktreeRoot, gitDir);
+    fs.writeFileSync(
+      path.join(worktreeRoot, ".git"),
+      "gitdir: " + gitPointer + "\n",
+    );
     return { repoRoot, worktreeRoot, common, gitDir };
   }
 
   it("ordinary repository keeps tmpfs at /work/.git", () => {
     const repoRoot = path.join(tmpDir, "ordinary");
     makeCommonGitDir(repoRoot);
-    const spec = resolveScopedMounts(repoRoot, [], { mode: "readonly_enforced" });
+    const spec = resolveScopedMounts(repoRoot, [], {
+      mode: "readonly_enforced",
+    });
     expect(spec.gitTmpfsSkippedDueToGitFile).toBe(false);
     expect(spec.gitTmpfsSkipReason).toBeUndefined();
-    expect(spec.entries).toContainEqual({ type: "tmpfs", target: "/work/.git", readonly: false });
+    expect(spec.entries).toContainEqual({
+      type: "tmpfs",
+      target: "/work/.git",
+      readonly: false,
+    });
     expect(spec.dockerArgs).toContain("/work/.git:rw,noexec,nosuid,nodev");
   });
 
@@ -61,21 +82,36 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
     "linked worktree resolves %s gitdir and masks the common .git directory",
     (pointer) => {
       const fixture = makeLinkedWorktree(pointer);
-      const spec = resolveScopedMounts(fixture.worktreeRoot, [], { mode: "readonly_enforced" });
+      const spec = resolveScopedMounts(fixture.worktreeRoot, [], {
+        mode: "readonly_enforced",
+      });
       expect(spec.gitTmpfsSkippedDueToGitFile).toBe(false);
       expect(spec.gitTmpfsSkipReason).toBeUndefined();
-      expect(spec.entries).toContainEqual({ type: "tmpfs", target: fixture.common, readonly: false });
+      expect(spec.entries).toContainEqual({
+        type: "tmpfs",
+        target: fixture.common,
+        readonly: false,
+      });
       const index = spec.dockerArgs.indexOf("--tmpfs");
       expect(index).toBeGreaterThanOrEqual(0);
-      expect(spec.dockerArgs[index + 1]).toBe(fixture.common + ":rw,noexec,nosuid,nodev");
-      expect(spec.dockerArgs).not.toContain("/work/.git:rw,noexec,nosuid,nodev");
+      expect(spec.dockerArgs[index + 1]).toBe(
+        fixture.common + ":rw,noexec,nosuid,nodev",
+      );
+      expect(spec.dockerArgs).not.toContain(
+        "/work/.git:rw,noexec,nosuid,nodev",
+      );
     },
   );
 
   it("malformed gitfile is rejected", () => {
     const fixture = makeLinkedWorktree();
-    fs.writeFileSync(path.join(fixture.worktreeRoot, ".git"), "not-a-gitfile\n");
-    expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(/invalid gitdir pointer/i);
+    fs.writeFileSync(
+      path.join(fixture.worktreeRoot, ".git"),
+      "not-a-gitfile\n",
+    );
+    expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(
+      /invalid gitdir pointer/i,
+    );
   });
 
   it("missing gitdir target is rejected", () => {
@@ -84,25 +120,37 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
       path.join(fixture.worktreeRoot, ".git"),
       "gitdir: " + path.join(fixture.common, "worktrees", "missing") + "\n",
     );
-    expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(/gitdir target is invalid/i);
+    expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(
+      /gitdir target is invalid/i,
+    );
   });
 
   it("gitdir path escape is rejected", () => {
     const fixture = makeLinkedWorktree();
     const outside = path.join(tmpDir, "outside-gitdir");
     fs.mkdirSync(outside, { recursive: true });
-    fs.writeFileSync(path.join(fixture.worktreeRoot, ".git"), "gitdir: " + outside + "\n");
-    expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(/contained by the managed repository/i);
+    fs.writeFileSync(
+      path.join(fixture.worktreeRoot, ".git"),
+      "gitdir: " + outside + "\n",
+    );
+    expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(
+      /contained by the managed repository/i,
+    );
   });
 
-  it.skipIf(process.platform === "win32")("gitdir symlink escape is rejected", () => {
-    const fixture = makeLinkedWorktree();
-    const outside = path.join(tmpDir, "outside-gitdir");
-    fs.mkdirSync(outside, { recursive: true });
-    fs.rmSync(fixture.gitDir, { recursive: true, force: true });
-    fs.symlinkSync(outside, fixture.gitDir, "dir");
-    expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(/gitdir target is invalid/i);
-  });
+  it.skipIf(process.platform === "win32")(
+    "gitdir symlink escape is rejected",
+    () => {
+      const fixture = makeLinkedWorktree();
+      const outside = path.join(tmpDir, "outside-gitdir");
+      fs.mkdirSync(outside, { recursive: true });
+      fs.rmSync(fixture.gitDir, { recursive: true, force: true });
+      fs.symlinkSync(outside, fixture.gitDir, "dir");
+      expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(
+        /gitdir target is invalid/i,
+      );
+    },
+  );
 
   it("reverse gitdir pointer cannot name a different worktree", () => {
     const fixture = makeLinkedWorktree();
@@ -129,41 +177,63 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
     const outside = path.join(tmpDir, "outside-common");
     fs.mkdirSync(outside, { recursive: true });
     fs.writeFileSync(path.join(fixture.gitDir, "commondir"), outside + "\n");
-    expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(/must resolve to the owning repository/i);
+    expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(
+      /must resolve to the owning repository/i,
+    );
   });
 
-  it.skipIf(process.platform === "win32")("commondir symlink is rejected", () => {
-    const fixture = makeLinkedWorktree();
-    const outside = path.join(tmpDir, "outside-commondir");
-    fs.writeFileSync(outside, "../..\n");
-    fs.rmSync(path.join(fixture.gitDir, "commondir"));
-    fs.symlinkSync(outside, path.join(fixture.gitDir, "commondir"));
-    expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(/cannot be opened without following symlinks/i);
-  });
+  it.skipIf(process.platform === "win32")(
+    "commondir symlink is rejected",
+    () => {
+      const fixture = makeLinkedWorktree();
+      const outside = path.join(tmpDir, "outside-commondir");
+      fs.writeFileSync(outside, "../..\n");
+      fs.rmSync(path.join(fixture.gitDir, "commondir"));
+      fs.symlinkSync(outside, path.join(fixture.gitDir, "commondir"));
+      expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(
+        /cannot be opened without following symlinks/i,
+      );
+    },
+  );
 
-  it.skipIf(process.platform === "win32")("a symlink in place of the worktree .git entry is rejected", () => {
-    const fixture = makeLinkedWorktree();
-    const pointer = fs.readFileSync(path.join(fixture.worktreeRoot, ".git"), "utf8");
-    const linkTarget = path.join(tmpDir, "gitfile-target");
-    fs.writeFileSync(linkTarget, pointer);
-    fs.rmSync(path.join(fixture.worktreeRoot, ".git"));
-    fs.symlinkSync(linkTarget, path.join(fixture.worktreeRoot, ".git"));
-    expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(/\.git entry must not be a symlink/i);
-  });
+  it.skipIf(process.platform === "win32")(
+    "a symlink in place of the worktree .git entry is rejected",
+    () => {
+      const fixture = makeLinkedWorktree();
+      const pointer = fs.readFileSync(
+        path.join(fixture.worktreeRoot, ".git"),
+        "utf8",
+      );
+      const linkTarget = path.join(tmpDir, "gitfile-target");
+      fs.writeFileSync(linkTarget, pointer);
+      fs.rmSync(path.join(fixture.worktreeRoot, ".git"));
+      fs.symlinkSync(linkTarget, path.join(fixture.worktreeRoot, ".git"));
+      expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(
+        /\.git entry must not be a symlink/i,
+      );
+    },
+  );
 
   it("linked worktree outside the managed worktrees path is rejected", () => {
     const fixture = makeLinkedWorktree();
     const unmanaged = path.join(tmpDir, "unmanaged-worktree");
     fs.mkdirSync(unmanaged, { recursive: true });
-    fs.writeFileSync(path.join(unmanaged, ".git"), "gitdir: " + fixture.gitDir + "\n");
-    expect(() => resolveScopedMounts(unmanaged)).toThrow(/outside the managed/i);
+    fs.writeFileSync(
+      path.join(unmanaged, ".git"),
+      "gitdir: " + fixture.gitDir + "\n",
+    );
+    expect(() => resolveScopedMounts(unmanaged)).toThrow(
+      /outside the managed/i,
+    );
   });
 
   it("DockerContainerHost forwards the resolved common-gitdir tmpfs target", () => {
     const fixture = makeLinkedWorktree();
     const host = new DockerContainerHost({
       probe: () => availableProbe,
-      spawn: () => { throw new Error("spawn not expected"); },
+      spawn: () => {
+        throw new Error("spawn not expected");
+      },
     });
     const args = host.buildArgs(
       {
