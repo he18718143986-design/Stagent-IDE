@@ -10,6 +10,9 @@ on:
       - "tests/daemon/p1-81-linked-worktree-git-tmpfs.test.ts"
       - "tests/unit/p1-38-git-file-tmpfs.test.ts"
       - "tests/unit/p1-40-git-tmpfs-skip-witness.test.ts"
+      - "tests/unit/container-mount-scope.test.ts"
+      - "tests/unit/docker-container-host-mounts.test.ts"
+      - "tests/daemon/p1-3-cross-platform-penetration.test.ts"
       - "daemon/**"
       - ".github/workflows/p1-81-phase2-acceptance.yml"
   workflow_dispatch:
@@ -82,7 +85,10 @@ jobs:
             tests/unit/p1-38-git-file-tmpfs.test.ts \
             tests/unit/p1-40-git-tmpfs-skip-witness.test.ts \
             tests/daemon/p1-81-linked-worktree-git-tmpfs.test.ts \
-            tests/daemon/p1-81-phase2-acceptance.test.ts
+            tests/daemon/p1-81-phase2-acceptance.test.ts \\
+            tests/unit/container-mount-scope.test.ts \\
+            tests/unit/docker-container-host-mounts.test.ts \\
+            tests/daemon/p1-3-cross-platform-penetration.test.ts
 
       - name: Verify formatting
         run: |
@@ -91,16 +97,19 @@ jobs:
             tests/unit/p1-38-git-file-tmpfs.test.ts \
             tests/unit/p1-40-git-tmpfs-skip-witness.test.ts \
             tests/daemon/p1-81-linked-worktree-git-tmpfs.test.ts \
-            tests/daemon/p1-81-phase2-acceptance.test.ts
+            tests/daemon/p1-81-phase2-acceptance.test.ts \\
+            tests/unit/container-mount-scope.test.ts \\
+            tests/unit/docker-container-host-mounts.test.ts \\
+            tests/daemon/p1-3-cross-platform-penetration.test.ts
 
       - name: Typecheck repository
         run: npm run typecheck
 
       - name: Lint Git metadata isolation changes
-        run: npx eslint daemon/worker/sandbox/container-host.ts tests/unit/p1-38-git-file-tmpfs.test.ts tests/unit/p1-40-git-tmpfs-skip-witness.test.ts tests/daemon/p1-81-linked-worktree-git-tmpfs.test.ts tests/daemon/p1-81-phase2-acceptance.test.ts
+        run: npx eslint daemon/worker/sandbox/container-host.ts tests/unit/p1-38-git-file-tmpfs.test.ts tests/unit/p1-40-git-tmpfs-skip-witness.test.ts tests/daemon/p1-81-linked-worktree-git-tmpfs.test.ts tests/daemon/p1-81-phase2-acceptance.test.ts tests/unit/container-mount-scope.test.ts tests/unit/docker-container-host-mounts.test.ts tests/daemon/p1-3-cross-platform-penetration.test.ts
 
       - name: Run Git metadata resolver unit tests
-        run: npx vitest run tests/unit/p1-38-git-file-tmpfs.test.ts tests/unit/p1-40-git-tmpfs-skip-witness.test.ts --reporter=verbose
+        run: npx vitest run tests/unit/p1-38-git-file-tmpfs.test.ts tests/unit/p1-40-git-tmpfs-skip-witness.test.ts tests/unit/container-mount-scope.test.ts tests/unit/docker-container-host-mounts.test.ts tests/daemon/p1-3-cross-platform-penetration.test.ts --reporter=verbose
 
       - name: Pull digest-pinned acceptance images
         shell: bash
@@ -171,7 +180,10 @@ jobs:
             tests/unit/p1-38-git-file-tmpfs.test.ts \
             tests/unit/p1-40-git-tmpfs-skip-witness.test.ts \
             tests/daemon/p1-81-linked-worktree-git-tmpfs.test.ts \
-            tests/daemon/p1-81-phase2-acceptance.test.ts
+            tests/daemon/p1-81-phase2-acceptance.test.ts \\
+            tests/unit/container-mount-scope.test.ts \\
+            tests/unit/docker-container-host-mounts.test.ts \\
+            tests/daemon/p1-3-cross-platform-penetration.test.ts
           if git diff --cached --quiet; then
             echo "Formatted source already matches HEAD"
             exit 0
