@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - "tests/daemon/p1-81b-probe-worker-sandbox-enforced.test.ts"
+      - "daemon/**"
       - ".github/workflows/p1-81b-integration.yml"
   workflow_dispatch:
 
@@ -72,9 +73,9 @@ jobs:
         run: |
           set -euo pipefail
           docker pull node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
-          docker pull ghcr.io/he18718143986-design/ide-verification@sha256:d677e96ebeabcf4d07aefbe143d59b611a693232ccb8a8cb05c4e68638708ead
+          docker pull ghcr.io/he18718143986-design/ide-verification@sha256:0b3522c9dc931ee02840df055e9b3b3965bc2ef4e47d7b6788fe0588f0b131f8
           docker image inspect node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 --format '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}'
-          docker image inspect ghcr.io/he18718143986-design/ide-verification@sha256:d677e96ebeabcf4d07aefbe143d59b611a693232ccb8a8cb05c4e68638708ead --format '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}'
+          docker image inspect ghcr.io/he18718143986-design/ide-verification@sha256:0b3522c9dc931ee02840df055e9b3b3965bc2ef4e47d7b6788fe0588f0b131f8 --format '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}'
 
       - name: Run exactly five v3.5 integration tests
         env:

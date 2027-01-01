@@ -479,7 +479,7 @@ describe("TASK-P1.81 verification command container", () => {
   // still be a digest-pinned ide-verification reference (enforced by the Daemon).
   const VERIFICATION_IMAGE =
     process.env["P1_81_VERIFICATION_IMAGE"] ||
-    "ghcr.io/he18718143986-design/ide-verification@sha256:d677e96ebeabcf4d07aefbe143d59b611a693232ccb8a8cb05c4e68638708ead";
+    "ghcr.io/he18718143986-design/ide-verification@sha256:0b3522c9dc931ee02840df055e9b3b3965bc2ef4e47d7b6788fe0588f0b131f8";
   const WORKER_IMAGE =
     "node:22.24.0-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070";
   const P181_TEST_ADAPTER_ID = "stagent.test.p1-81-daemon-execute";
