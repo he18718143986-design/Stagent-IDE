@@ -148,7 +148,7 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
     fs.writeFileSync(linkTarget, pointer);
     fs.rmSync(path.join(fixture.worktreeRoot, ".git"));
     fs.symlinkSync(linkTarget, path.join(fixture.worktreeRoot, ".git"));
-    expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(/\\.git entry must not be a symlink/i);
+    expect(() => resolveScopedMounts(fixture.worktreeRoot)).toThrow(/\.git entry must not be a symlink/i);
   });
 
   it("linked worktree outside the managed worktrees path is rejected", () => {
