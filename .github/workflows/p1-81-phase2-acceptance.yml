@@ -156,8 +156,10 @@ jobs:
           if-no-files-found: error
 
       - name: Commit verified Prettier-formatted sources to repair branch
-        if: (github.event_name == 'push' && github.ref == 'refs/heads/fix/linked-worktree-git-tmpfs-isolation-20270101') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'fix/linked-worktree-git-tmpfs-isolation-20270101')
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'fix/linked-worktree-git-tmpfs-isolation-20270101'
         shell: bash
+        env:
+          BRANCH_NAME: ${{ github.event.pull_request.head.ref }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -173,4 +175,4 @@ jobs:
             exit 0
           fi
           git commit -m "style(sandbox): format linked-worktree Git tmpfs repair"
-          git push origin "HEAD:${GITHUB_REF#refs/heads/}"
+          git push origin "HEAD:${BRANCH_NAME}"
