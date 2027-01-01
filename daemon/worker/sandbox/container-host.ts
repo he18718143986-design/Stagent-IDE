@@ -835,10 +835,10 @@ function hasPatternPathChars(str: string): boolean {
  */
 
 /**
- * Resolve the Git metadata directory that must be hidden from a container.
- * Normal checkouts keep /work/.git as the tmpfs target. Managed linked
- * worktrees use a gitfile, so their owning repository .git directory is
- * masked directly. Unknown or unsafe layouts fail closed.
+ * Validate the Git metadata chain and return the in-container metadata entry
+ * to mask. A linked worktree's gitfile, gitdir, reverse gitdir, and commondir
+ * are resolved before its /work/.git entry is hidden. The host common .git
+ * directory is never bind-mounted into the container. Unknown layouts fail closed.
  */
 function resolveGitMetadataTmpfsTarget(
   normalizedRoot: string,
@@ -1110,19 +1110,18 @@ function resolveGitMetadataTmpfsTarget(
     }
   }
 
-  if (
-    hasForbiddenPathChars(commonGitDir) ||
-    commonGitDir.includes(",") ||
-    !path.isAbsolute(commonGitDir) ||
-    path.normalize(commonGitDir) !== commonGitDir
-  ) {
+  // commonGitDir is a host-side validation result, not a Docker mount
+  // destination. Only mask the .git entry reachable inside the worktree bind.
+  // This also avoids passing host drive-letter paths (for example C:\\...) as
+  // Linux container mountpoints on Windows hosts.
+  if (!path.isAbsolute(commonGitDir)) {
     throw new SandboxRejectedError(
       "MOUNT_SCOPE_INVALID",
-      "Resolved Git metadata mount target contains unsupported path characters",
+      "Resolved common Git metadata directory is not absolute",
     );
   }
 
-  return commonGitDir;
+  return path.posix.join(containerWorkRoot, ".git");
 }
 
 export function resolveScopedMounts(
@@ -1299,8 +1298,9 @@ export function resolveScopedMounts(
     readonly: true,
   };
 
-  // 2. Hide the complete Git metadata boundary. A linked worktree uses a
-  // gitfile, so its owning repository .git directory is mounted as tmpfs.
+  // 2. Hide the worktree's Git metadata entry. For linked worktrees the
+  // gitfile chain is validated above, then the exposed /work/.git file is
+  // replaced by tmpfs. The host common .git directory is never mounted.
   const gitTmpfsTarget = resolveGitMetadataTmpfsTarget(
     normalizedRoot,
     containerWorkRoot,
