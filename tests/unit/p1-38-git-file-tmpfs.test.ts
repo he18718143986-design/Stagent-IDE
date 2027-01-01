@@ -135,6 +135,29 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
     expect(spec.dockerArgs).toContain("/work/.git:rw,noexec,nosuid,nodev");
   });
 
+  it("DockerContainerHost ordinary repository uses a read-only root and .git tmpfs", () => {
+    const repoRoot = path.join(tmpDir, "ordinary-docker-host");
+    makeCommonGitDir(repoRoot);
+    const host = new DockerContainerHost({
+      probe: () => availableProbe,
+      spawn: () => {
+        throw new Error("spawn not expected");
+      },
+    });
+    const args = host.buildArgs(
+      {
+        worktreeRoot: repoRoot,
+        argv: ["true"],
+        mountMode: "readonly_enforced",
+        scope: { writable_paths: [] },
+        networkPolicy: "DENY",
+      },
+      "p138-ordinary-test",
+    );
+    expect(args).toContain(repoRoot + ":/work:ro");
+    expect(args).toContain("/work/.git:rw,noexec,nosuid,nodev");
+  });
+
   it("malformed gitfile is rejected", () => {
     const fixture = makeLinkedWorktree();
     fs.writeFileSync(
