@@ -90,7 +90,7 @@ describe("TASK-P0.3b-1: 容器文件系统 Scope 挂载规格纯函数与合法�
         "-v",
         `${path.resolve(worktreeRoot)}:/work:ro`,
         "--tmpfs",
-        "/work/.git:rw,noexec,nosuid",
+        "/work/.git:rw,noexec,nosuid,nodev",
         "-v",
         `${path.resolve(worktreeRoot, "src/index.ts")}:/work/src/index.ts:rw`,
         "-v",
@@ -113,7 +113,9 @@ describe("TASK-P0.3b-1: 容器文件系统 Scope 挂载规格纯函数与合法�
       expect(spec.dockerArgs).toContain(
         `${path.resolve(worktreeRoot)}:/workspace:ro`,
       );
-      expect(spec.dockerArgs).toContain("/workspace/.git:rw,noexec,nosuid");
+      expect(spec.dockerArgs).toContain(
+        "/workspace/.git:rw,noexec,nosuid,nodev",
+      );
       expect(spec.dockerArgs).toContain(
         `${path.resolve(worktreeRoot, "main.go")}:/workspace/main.go:rw`,
       );
@@ -135,7 +137,7 @@ describe("TASK-P0.3b-1: 容器文件系统 Scope 挂载规格纯函数与合法�
         "-v",
         `${path.resolve(worktreeRoot)}:/work:ro`,
         "--tmpfs",
-        "/work/.git:rw,noexec,nosuid",
+        "/work/.git:rw,noexec,nosuid,nodev",
       ]);
     });
 
@@ -161,7 +163,7 @@ describe("TASK-P0.3b-1: 容器文件系统 Scope 挂载规格纯函数与合法�
         "-v",
         `${path.resolve(worktreeRoot)}:/work:ro`,
         "--tmpfs",
-        "/work/.git:rw,noexec,nosuid",
+        "/work/.git:rw,noexec,nosuid,nodev",
       ]);
     });
   });
@@ -546,7 +548,7 @@ describe("D: resolveScopedMounts writable bind source symlink 拒绝", () => {
       "-v",
       `${path.resolve(worktreeRoot)}:/work:ro`,
       "--tmpfs",
-      "/work/.git:rw,noexec,nosuid",
+      "/work/.git:rw,noexec,nosuid,nodev",
     ]);
   });
 });

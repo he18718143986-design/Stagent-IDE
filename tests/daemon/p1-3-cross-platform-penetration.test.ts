@@ -93,7 +93,7 @@ describe("TASK-P1.3 · 跨平台容器隔离渗透与规范验收套件", () => 
       expect(spec.dockerArgs).toContain("-v");
       expect(spec.dockerArgs).toContain(`${worktree}:/work:ro`);
       expect(spec.dockerArgs).toContain("--tmpfs");
-      expect(spec.dockerArgs).toContain("/work/.git:rw,noexec,nosuid");
+      expect(spec.dockerArgs).toContain("/work/.git:rw,noexec,nosuid,nodev");
       expect(spec.dockerArgs).toContain(
         `${path.resolve(worktree, "src/allowed.ts")}:/work/src/allowed.ts:rw`,
       );
@@ -212,7 +212,7 @@ describe("TASK-P1.3 · 跨平台容器隔离渗透与规范验收套件", () => 
         expect(arg).not.toMatch(/:rw$/);
       }
       expect(spec.dockerArgs).toContain(`${worktree}:/work:ro`);
-      expect(spec.dockerArgs).toContain("/work/.git:rw,noexec,nosuid");
+      expect(spec.dockerArgs).toContain("/work/.git:rw,noexec,nosuid,nodev");
     });
   });
 

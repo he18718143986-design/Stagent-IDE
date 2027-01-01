@@ -676,17 +676,13 @@ export interface ScopedMountSpec {
   readonly containerWorkRoot: string;
   /** 规范化后的授权可写相对路径列表（仅 scoped 模式有值；readonly_enforced 模式为空） */
   readonly writablePaths: readonly string[];
-  /** 挂载项清单（顺序保真：根只读 -> .git tmpfs 遮蔽（若未跳过）-> 各 writable_paths 读写） */
+  /** 挂载项清单（顺序保真：根只读 -> Git 元数据遮蔽 -> 各 writable_paths 读写） */
   readonly entries: readonly MountEntry[];
   /** 需要在宿主侧预创建 0 字节空占位文件的相对路径清单 */
   readonly placeholderPaths: readonly string[];
   /** 预生成的 docker run 挂载参数片段（`-v` 与 `--tmpfs` 参数列表） */
   readonly dockerArgs: readonly string[];
-  /**
-   * TASK-P1.38：宿主 worktree 的 `.git` 为文件时跳过 `/work/.git` tmpfs。
-   * `true` 表示已如实降级（根 `:ro` 下该 `.git` 文件仍可见；其 `gitdir:` 指向的真实
-   * gitdir 通常不在 `/work` 内，本卡不改挂、不把 git 元数据以可写方式暴露）。
-   */
+  /** Legacy downgrade indicator; valid managed linked worktrees now mask the exposed .git gitfile entry. */
   readonly gitTmpfsSkippedDueToGitFile: boolean;
   /**
    * TASK-P1.38：跳过原因说明；未跳过时为 `undefined`。
@@ -831,12 +827,318 @@ function hasPatternPathChars(str: string): boolean {
  *
  * 生成规格：
  * - 根挂载：worktreeRoot -> containerWorkRoot:ro
- * - .git 遮蔽：tmpfs -> containerWorkRoot/.git (rw,noexec,nosuid)
- *   （TASK-P1.38：若宿主 `.git` 为文件则跳过该 tmpfs，并在规格中记录降级；目录或缺省仍遮蔽）
+ * - Git metadata is masked by tmpfs: containerWorkRoot/.git for ordinary checkouts,
+ *   or the validated common .git directory for managed linked worktrees.
  * - 授权路径：worktreeRoot/path -> containerWorkRoot/path:rw (仅 scoped 模式)
  *
  * @throws SandboxRejectedError (code: MOUNT_SCOPE_INVALID) 当且仅当校验失败时
  */
+
+/**
+ * Validate the Git metadata chain and return the in-container metadata entry
+ * to mask. A linked worktree's gitfile, gitdir, reverse gitdir, and commondir
+ * are resolved before its /work/.git entry is hidden. The host common .git
+ * directory is never bind-mounted into the container. Unknown layouts fail closed.
+ */
+type GitMetadataMask =
+  | { readonly strategy: "tmpfs"; readonly target: string }
+  | { readonly strategy: "null-bind"; readonly target: string };
+
+function resolveGitMetadataMask(
+  normalizedRoot: string,
+  containerWorkRoot: string,
+): GitMetadataMask {
+  const gitEntryPath = path.join(normalizedRoot, ".git");
+  let gitEntryStat: ReturnType<typeof fs.lstatSync>;
+  try {
+    gitEntryStat = fs.lstatSync(gitEntryPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") {
+      return {
+        strategy: "tmpfs",
+        target: path.posix.join(containerWorkRoot, ".git"),
+      };
+    }
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Git metadata entry cannot be inspected: " + String(err),
+    );
+  }
+
+  if (gitEntryStat.isSymbolicLink()) {
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Worktree .git entry must not be a symlink",
+    );
+  }
+  if (gitEntryStat.isDirectory()) {
+    return {
+      strategy: "tmpfs",
+      target: path.posix.join(containerWorkRoot, ".git"),
+    };
+  }
+  if (!gitEntryStat.isFile() || gitEntryStat.size > 4096) {
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Worktree .git entry must be a directory or a bounded gitfile",
+    );
+  }
+
+  const readSinglePath = (filePath: string, label: string): string => {
+    let fd: number;
+    try {
+      fd = fs.openSync(
+        filePath,
+        fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
+      );
+    } catch (err) {
+      throw new SandboxRejectedError(
+        "MOUNT_SCOPE_INVALID",
+        label + " cannot be opened without following symlinks: " + String(err),
+      );
+    }
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size > 4096) {
+        throw new SandboxRejectedError(
+          "MOUNT_SCOPE_INVALID",
+          label + " must be a regular file no larger than 4096 bytes",
+        );
+      }
+      const raw = fs.readFileSync(fd, "utf8");
+      if (raw.includes("\0")) {
+        throw new SandboxRejectedError(
+          "MOUNT_SCOPE_INVALID",
+          label + " contains a NUL byte",
+        );
+      }
+      const normalized = raw.replace(/\r\n/g, "\n");
+      const line = normalized.endsWith("\n")
+        ? normalized.slice(0, -1)
+        : normalized;
+      if (line.length === 0 || line.includes("\n")) {
+        throw new SandboxRejectedError(
+          "MOUNT_SCOPE_INVALID",
+          label + " must contain exactly one non-empty path line",
+        );
+      }
+      return line;
+    } finally {
+      fs.closeSync(fd);
+    }
+  };
+
+  const gitFileLine = readSinglePath(gitEntryPath, "Worktree .git file");
+  const gitFileMatch = /^gitdir:\s+(.+)$/.exec(gitFileLine);
+  const gitDirPointer = gitFileMatch?.[1]?.trim();
+  if (!gitDirPointer) {
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Worktree .git file has an invalid gitdir pointer",
+    );
+  }
+
+  const inferredRepoRoot = inferDaemonRepoRootFromWorktree(normalizedRoot);
+  if (inferredRepoRoot === undefined) {
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Linked worktree is outside the managed .stagent/worktrees layout",
+    );
+  }
+
+  let realRepoRoot: string;
+  let realWorktreeRoot: string;
+  let commonGitDir: string;
+  try {
+    realRepoRoot = fs.realpathSync(inferredRepoRoot);
+    realWorktreeRoot = fs.realpathSync(normalizedRoot);
+    commonGitDir = fs.realpathSync(path.join(realRepoRoot, ".git"));
+  } catch (err) {
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Managed repository Git metadata cannot be resolved: " + String(err),
+    );
+  }
+
+  const repoGitEntry = path.join(realRepoRoot, ".git");
+  let repoGitStat: ReturnType<typeof fs.lstatSync>;
+  try {
+    repoGitStat = fs.lstatSync(repoGitEntry);
+  } catch (err) {
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Managed repository .git directory cannot be inspected: " + String(err),
+    );
+  }
+  if (
+    repoGitStat.isSymbolicLink() ||
+    !repoGitStat.isDirectory() ||
+    path.basename(commonGitDir) !== ".git" ||
+    commonGitDir === path.parse(commonGitDir).root
+  ) {
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Managed repository .git must be a real, non-root directory",
+    );
+  }
+
+  const worktreeRel = path.relative(realRepoRoot, realWorktreeRoot);
+  const managedPrefix = path.join(".stagent", "worktrees") + path.sep;
+  if (!worktreeRel.startsWith(managedPrefix)) {
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Linked worktree real path escapes the managed worktrees directory",
+    );
+  }
+
+  const gitDirCandidate = path.resolve(normalizedRoot, gitDirPointer);
+  let realGitDir: string;
+  try {
+    const gitDirStat = fs.lstatSync(gitDirCandidate);
+    if (gitDirStat.isSymbolicLink() || !gitDirStat.isDirectory()) {
+      throw new Error("gitdir target is not a real directory");
+    }
+    realGitDir = fs.realpathSync(gitDirCandidate);
+  } catch (err) {
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Linked worktree gitdir target is invalid: " + String(err),
+    );
+  }
+
+  const gitDirRel = path.relative(commonGitDir, realGitDir);
+  if (
+    gitDirRel === "" ||
+    gitDirRel === ".." ||
+    gitDirRel.startsWith(".." + path.sep) ||
+    path.isAbsolute(gitDirRel) ||
+    gitDirRel.split(path.sep)[0] !== "worktrees"
+  ) {
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Linked worktree gitdir must be contained by the managed repository .git/worktrees directory",
+    );
+  }
+
+  // Do not accept symlinked components anywhere below the trusted common
+  // Git directory, even if their final realpath still happens to be inside it.
+  let gitDirComponent = commonGitDir;
+  for (const segment of gitDirRel.split(path.sep)) {
+    gitDirComponent = path.join(gitDirComponent, segment);
+    let componentStat: ReturnType<typeof fs.lstatSync>;
+    try {
+      componentStat = fs.lstatSync(gitDirComponent);
+    } catch (err) {
+      throw new SandboxRejectedError(
+        "MOUNT_SCOPE_INVALID",
+        "Linked worktree gitdir component cannot be inspected: " + String(err),
+      );
+    }
+    if (componentStat.isSymbolicLink() || !componentStat.isDirectory()) {
+      throw new SandboxRejectedError(
+        "MOUNT_SCOPE_INVALID",
+        "Linked worktree gitdir path contains a symlink or non-directory component",
+      );
+    }
+  }
+
+  // Git stores a reverse pointer in <common-gitdir>/worktrees/<id>/gitdir.
+  // Require it to resolve to this exact worktree .git file; otherwise reject
+  // a stale or cross-linked admin directory.
+  const reverseGitDirLine = readSinglePath(
+    path.join(realGitDir, "gitdir"),
+    "Linked worktree reverse gitdir",
+  );
+  const reverseGitDirCandidate = path.resolve(realGitDir, reverseGitDirLine);
+  let resolvedReverseGitDir: string;
+  let realGitFile: string;
+  try {
+    resolvedReverseGitDir = fs.realpathSync(reverseGitDirCandidate);
+    realGitFile = fs.realpathSync(gitEntryPath);
+  } catch (err) {
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Linked worktree reverse gitdir pointer cannot be resolved: " +
+        String(err),
+    );
+  }
+  if (resolvedReverseGitDir !== realGitFile) {
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Linked worktree reverse gitdir pointer does not match the worktree .git file",
+    );
+  }
+
+  const commonDirFile = path.join(realGitDir, "commondir");
+  const commonDirLine = readSinglePath(
+    commonDirFile,
+    "Linked worktree commondir",
+  );
+  const commonDirCandidate = path.resolve(realGitDir, commonDirLine);
+  let resolvedCommonDir: string;
+  try {
+    resolvedCommonDir = fs.realpathSync(commonDirCandidate);
+  } catch (err) {
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Linked worktree commondir target cannot be resolved: " + String(err),
+    );
+  }
+  if (resolvedCommonDir !== commonGitDir) {
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Linked worktree commondir must resolve to the owning repository .git directory",
+    );
+  }
+
+  for (const entry of [
+    ["HEAD", "file"],
+    ["config", "file"],
+    ["objects", "directory"],
+    ["refs", "directory"],
+    ["worktrees", "directory"],
+  ] as const) {
+    let stat: ReturnType<typeof fs.lstatSync>;
+    try {
+      stat = fs.lstatSync(path.join(commonGitDir, entry[0]));
+    } catch (err) {
+      throw new SandboxRejectedError(
+        "MOUNT_SCOPE_INVALID",
+        "Managed repository Git metadata is incomplete (" +
+          entry[0] +
+          "): " +
+          String(err),
+      );
+    }
+    if (
+      stat.isSymbolicLink() ||
+      (entry[1] === "file" ? !stat.isFile() : !stat.isDirectory())
+    ) {
+      throw new SandboxRejectedError(
+        "MOUNT_SCOPE_INVALID",
+        "Managed repository Git metadata entry has an unsafe type: " + entry[0],
+      );
+    }
+  }
+
+  // The gitfile is a regular file, so a tmpfs directory cannot be mounted
+  // over it (Docker rejects the file/directory type mismatch). A read-only
+  // bind of /dev/null masks the pointer without exposing host Git metadata.
+  // The common Git directory is used only for validation and is never mounted.
+  if (!path.isAbsolute(commonGitDir)) {
+    throw new SandboxRejectedError(
+      "MOUNT_SCOPE_INVALID",
+      "Resolved common Git metadata directory is not absolute",
+    );
+  }
+
+  return {
+    strategy: "null-bind",
+    target: path.posix.join(containerWorkRoot, ".git"),
+  };
+}
+
 export function resolveScopedMounts(
   worktreeRoot: string,
   writablePaths: readonly string[] = [],
@@ -1011,56 +1313,34 @@ export function resolveScopedMounts(
     readonly: true,
   };
 
-  // 2. /work/.git tmpfs 隔离遮蔽（TASK-P1.38：`.git` 为文件时跳过）
-  const gitTmpfsTarget = path.posix.join(containerWorkRoot, ".git");
-  const detectHostGitEntryKind =
-    options?.hostGitEntryKind ??
-    ((root: string): HostGitEntryKind => {
-      try {
-        const st = fs.lstatSync(path.join(root, ".git"));
-        if (st.isFile()) return "file";
-        if (st.isDirectory()) return "directory";
-        // 非文件非目录（极少见）：按「非文件」处理，保留既有 tmpfs 遮蔽
-        return "directory";
-      } catch {
-        return "absent";
-      }
-    });
-  const hostGitKind = detectHostGitEntryKind(normalizedRoot);
-  const skipGitTmpfs = hostGitKind === "file";
-  const gitTmpfsSkippedDueToGitFile = skipGitTmpfs;
-  const gitTmpfsSkipReason = skipGitTmpfs
-    ? GIT_TMPFS_SKIP_REASON_GIT_FILE
-    : undefined;
-
-  // TASK-P1.40：降级发生时写运行期日志（判定逻辑本身不改；见证落盘见停工报审）
-  if (skipGitTmpfs && gitTmpfsSkipReason !== undefined) {
-    const detail: GitTmpfsSkipLogDetail = {
-      gitTmpfsSkippedDueToGitFile: true,
-      gitTmpfsSkipReason,
-      worktreeRoot: normalizedRoot,
-      containerWorkRoot,
-    };
-    const sink = options?.gitTmpfsSkipLogSink;
-    if (sink !== undefined) sink(detail);
-    else emitGitTmpfsSkipLog(detail);
-  }
+  // 2. Hide the worktree's Git metadata entry. For linked worktrees the
+  // gitfile chain is validated above, then /dev/null is read-only bound over
+  // /work/.git. Directory metadata uses tmpfs; host common .git is never mounted.
+  const gitMask = resolveGitMetadataMask(normalizedRoot, containerWorkRoot);
+  const gitTmpfsSkippedDueToGitFile = false;
+  const gitTmpfsSkipReason = undefined;
 
   const entries: MountEntry[] = [rootEntry];
   const dockerArgs: string[] = [
     "-v",
     `${normalizedRoot}:${containerWorkRoot}:ro`,
   ];
-
-  if (!skipGitTmpfs) {
+  if (gitMask.strategy === "tmpfs") {
     entries.push({
       type: "tmpfs",
-      target: gitTmpfsTarget,
+      target: gitMask.target,
       readonly: false,
     });
-    dockerArgs.push("--tmpfs", `${gitTmpfsTarget}:rw,noexec,nosuid`);
+    dockerArgs.push("--tmpfs", `${gitMask.target}:rw,noexec,nosuid,nodev`);
+  } else {
+    entries.push({
+      type: "bind",
+      source: "/dev/null",
+      target: gitMask.target,
+      readonly: true,
+    });
+    dockerArgs.push("-v", `/dev/null:${gitMask.target}:ro`);
   }
-
   // 验收只读模式：严禁生成任何 :rw 挂载
   if (mode === "readonly_enforced") {
     return {
