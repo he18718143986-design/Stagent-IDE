@@ -96,9 +96,7 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
     expect(spec.dockerArgs[index + 1]).toBe(
       fixture.common + ":rw,noexec,nosuid,nodev",
     );
-    expect(spec.dockerArgs).not.toContain(
-      "/work/.git:rw,noexec,nosuid,nodev",
-    );
+    expect(spec.dockerArgs).not.toContain("/work/.git:rw,noexec,nosuid,nodev");
   }
 
   it("linked worktree absolute gitdir resolves and masks the common .git directory", () => {
@@ -126,7 +124,9 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
   it("missing .git entry retains the default /work/.git tmpfs", () => {
     const repoRoot = path.join(tmpDir, "without-git");
     fs.mkdirSync(repoRoot, { recursive: true });
-    const spec = resolveScopedMounts(repoRoot, [], { mode: "readonly_enforced" });
+    const spec = resolveScopedMounts(repoRoot, [], {
+      mode: "readonly_enforced",
+    });
     expect(spec.entries).toContainEqual({
       type: "tmpfs",
       target: "/work/.git",
