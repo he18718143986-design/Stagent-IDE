@@ -311,10 +311,18 @@ describe("Chaos 1 / 中途拔线党：崩溃恢复与锁清理", () => {
       await waitExit(holder);
     }
 
-    // 持有者已死 → 判定为崩溃残留，回收
-    const res2 = cleanupStaleGitLocks(repo, { minAgeMs: 0 });
-    expect(res2.removed).toContain(liveLock);
-    expect(fs.existsSync(liveLock)).toBe(false);
+    // 持有者已死 → 判定为崩溃残留，回收。
+    // 用确定性的时钟把锁年龄固定为 1ms（不回退产品严格阈值，也不等待真实时间）；
+    // 否则写入锁与第二次扫描可能落在同一毫秒，ageMs <= 0 被保守跳过造成偶发失败。
+    const liveLockMtimeMs = fs.statSync(liveLock).mtimeMs;
+    vi.spyOn(Date, "now").mockReturnValue(liveLockMtimeMs + 1);
+    try {
+      const res2 = cleanupStaleGitLocks(repo, { minAgeMs: 0 });
+      expect(res2.removed).toContain(liveLock);
+      expect(fs.existsSync(liveLock)).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
   it("未知持有者锁文件（空文件 / 非数字 / 无法解析 PID）：即使年龄超阈值也保留，不被误删", async () => {
     const emptyLock = path.join(repo, ".git", "index.lock");
