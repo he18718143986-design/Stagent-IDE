@@ -98,12 +98,12 @@ describe("P1.38 linked-worktree Git metadata tmpfs isolation", () => {
 
   it("linked worktree absolute gitdir resolves, then masks the exposed .git gitfile", () => {
     const fixture = makeLinkedWorktree("absolute");
-    expectLinkedWorktreeGitfileTmpfs(fixture);
+    expectLinkedWorktreeGitfileMask(fixture);
   });
 
   it("linked worktree relative gitdir resolves, then masks the exposed .git gitfile", () => {
     const fixture = makeLinkedWorktree("relative");
-    expectLinkedWorktreeGitfileTmpfs(fixture);
+    expectLinkedWorktreeGitfileMask(fixture);
   });
 
   it("linked worktree gitfile stays read-only while the container .git entry is masked", () => {
