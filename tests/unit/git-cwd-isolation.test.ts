@@ -169,10 +169,33 @@ describe("assertIsolatedGitCwd：放行合法隔离目录", () => {
 });
 
 describe("execGit 集成：宿主 .git/config 零触碰、零锁残留", () => {
+  /**
+   * 解析宿主仓库的公共 Git 目录。
+   * 普通 clone 下 `.git` 是目录；linked worktree 下 `.git` 是指向
+   * `gitdir:` 的指针文件，共享配置位于其 `commondir`（主仓库 `.git`）。
+   */
+  function resolveHostGitDir(): string {
+    const dotGitPath = path.join(HOST, ".git");
+    if (fs.statSync(dotGitPath).isDirectory()) return dotGitPath;
+    const pointer = fs.readFileSync(dotGitPath, "utf-8").trim();
+    const match = /^gitdir:\s*(.+)$/.exec(pointer);
+    if (!match) {
+      throw new Error(`Unsupported .git pointer at ${dotGitPath}: ${pointer}`);
+    }
+    const worktreeGitDir = path.resolve(HOST, match[1]);
+    const commonDirPath = path.join(worktreeGitDir, "commondir");
+    if (!fs.existsSync(commonDirPath)) return worktreeGitDir;
+    return path.resolve(
+      worktreeGitDir,
+      fs.readFileSync(commonDirPath, "utf-8").trim(),
+    );
+  }
+
   /** 宿主仓库的可观测指纹：内容 + mtime + 是否出现 lock */
   function hostConfigFingerprint() {
-    const configPath = path.join(HOST, ".git", "config");
-    const lockPath = path.join(HOST, ".git", "config.lock");
+    const gitDir = resolveHostGitDir();
+    const configPath = path.join(gitDir, "config");
+    const lockPath = path.join(gitDir, "config.lock");
     const stat = fs.statSync(configPath);
     return {
       content: fs.readFileSync(configPath, "utf-8"),
