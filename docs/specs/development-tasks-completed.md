@@ -29767,7 +29767,7 @@ governance:
 > 5. 要动 writable 以外文件 → 停工报审。
 >
 > **开放问题（有默认，Tina 可改）**：
-> - **Q1 修证方案**：默认**允许二选一或组合**，施工须在专项报告写明选取理由与降级记录。若只跳过 tmpfs，必须如实记录 `.git` 文件经根 `:ro` 对容器可见这一降级。若改挂真实 gitdir，默认仍应遮蔽（先使 `/work/.git` 成为目录再套 tmpfs），不得把 git 元数据以可写方式暴露给容器。不得把本卡交付写成「运行态隔离已验证」。
+> - **Q1 修证方案**：默认**允许二选一或组合**，施工须在专项报告写明选取理由与降级记录。若只跳过 tmpfs，必须如实记录 `.git` 文件经根 `:ro` 对容器可见这一降级。若 `.git` 为普通目录，使用 `/work/.git` tmpfs；若 `.git` 为 linked-worktree gitfile，先完整验证 gitdir/reverse-gitdir/commondir 链，再只读 bind `/dev/null -> /work/.git` 隐藏指针文件；不得挂载宿主 common `.git`，也不得把 Git 元数据以可写方式暴露给容器。不得把本卡交付写成「运行态隔离已验证」。
 >
 > **审批边界（逐字写入）**：本审批不是代码合并批准，也不是 P0 风险解除声明；立卡 ≠ 开工。施工须另获 Tina 点名授权，施工 PR 全绿后报授权合并，不自行合入。
 
@@ -29802,16 +29802,16 @@ contract:
     - id: P138-P2
       check: auto
       text: >-
-        当宿主 worktree 的 .git 为文件时，官方 scoped / readonly_enforced 路径不再因对该路径套
-        tmpfs 而以 runc not a directory / exit=125 失败关闭；所选方案（跳过 tmpfs、改挂真实
-        gitdir、或组合）及任何降级均有记录；若改挂真实 gitdir，默认仍遮蔽；不改 /work:ro 与
+        当宿主 worktree 的 .git 为文件时，官方 scoped / readonly_enforced 路径不再因对该文件套
+        tmpfs 而以 runc not a directory / exit=125 失败关闭；验证 gitfile -> gitdir -> reverse gitdir
+        -> commondir 链后只读 bind /dev/null 到 /work/.git，且不挂载宿主 common .git；不改 /work:ro 与
         writable_paths 的 :rw 策略，不改 network_policy=DENY。
     - id: P138-P3
       check: auto
       text: >-
         负向与回归：.git 为目录时仍生成既有 tmpfs 遮蔽，P03B1-P1 / P03B1-P2 与 P03B2-P1 / P03B2-P2
-        不回归；.git 为文件（gitdir: …）时不再生成会令 runc 报 not a directory 的 --tmpfs /work/.git
-        （或生成目录安全的替代挂载），单元测试锁定 ScopedMountSpec / dockerArgs / buildArgs；
+        不回归；.git 为文件（gitdir: …）时不再生成会令 runc 报 not a directory 的 --tmpfs /work/.git，
+        而是生成只读 /dev/null 文件 bind；单元测试锁定 ScopedMountSpec / dockerArgs / buildArgs；
         卡外测试零 diff。
     - id: P138-P4
       check: auto
@@ -29872,10 +29872,10 @@ design:
   interfaces: []
   test_plan:
     - { acceptance_id: P138-P1, test_path: tests/unit/docs-check.test.ts, level: unit, debt: "专项报告 §1 直读挂载构造链路属文档交付，已随 #591 交付、完工回写 P-444 同步；门禁为 npm run check:docs，不写成产品行为 it()" }
-    - { acceptance_id: P138-P2, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "linked worktree absolute gitdir resolves and masks the common .git directory" }
-    - { acceptance_id: P138-P2, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "linked worktree relative gitdir resolves and masks the common .git directory" }
-    - { acceptance_id: P138-P2, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "linked worktree gitfile stays read-only while the common .git directory is masked" }
-    - { acceptance_id: P138-P2, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "DockerContainerHost forwards the resolved common-gitdir tmpfs target" }
+    - { acceptance_id: P138-P2, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "linked worktree absolute gitdir resolves, then masks the exposed .git gitfile" }
+    - { acceptance_id: P138-P2, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "linked worktree relative gitdir resolves, then masks the exposed .git gitfile" }
+    - { acceptance_id: P138-P2, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "linked worktree gitfile stays read-only while the container .git entry is masked" }
+    - { acceptance_id: P138-P2, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "DockerContainerHost masks the linked-worktree .git entry, not the host common gitdir" }
     - { acceptance_id: P138-P3, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "ordinary repository keeps tmpfs at /work/.git" }
     - { acceptance_id: P138-P3, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "missing .git entry retains the default /work/.git tmpfs" }
     - { acceptance_id: P138-P3, test_path: tests/unit/p1-38-git-file-tmpfs.test.ts, level: unit, case: "DockerContainerHost ordinary repository uses a read-only root and .git tmpfs" }
