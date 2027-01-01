@@ -65,11 +65,12 @@ describe("P1.40 linked-worktree Git tmpfs downgrade regression", () => {
     const spec = resolveScopedMounts(fixture.worktreeRoot, []);
     expect(spec.gitTmpfsSkippedDueToGitFile).toBe(false);
     expect(spec.gitTmpfsSkipReason).toBeUndefined();
-    expect(
-      spec.entries.some(
-        (entry) => entry.type === "tmpfs" && entry.target === "/work/.git",
-      ),
-    ).toBe(true);
+    expect(spec.entries).toContainEqual({
+      type: "bind",
+      source: "/dev/null",
+      target: "/work/.git",
+      readonly: true,
+    });
     expect(captured).toHaveLength(0);
   });
 
@@ -81,9 +82,10 @@ describe("P1.40 linked-worktree Git tmpfs downgrade regression", () => {
     expect(spec.gitTmpfsSkippedDueToGitFile).toBe(false);
     expect(spec.gitTmpfsSkipReason).toBeUndefined();
     expect(spec.entries).toContainEqual({
-      type: "tmpfs",
+      type: "bind",
+      source: "/dev/null",
       target: "/work/.git",
-      readonly: false,
+      readonly: true,
     });
     expect(captured).toHaveLength(0);
   });
